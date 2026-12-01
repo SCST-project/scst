@@ -13098,7 +13098,14 @@ int scst_block_generic_dev_done(struct scst_cmd *cmd,
 	if (unlikely(opcode == READ_CAPACITY ||
 		     (opcode == SERVICE_ACTION_IN_16 &&
 		      cmd->cdb[1] == SAI_READ_CAPACITY_16))) {
-		if (scst_cmd_completed_good(cmd)) {
+		/*
+		 * A command can fail with a host byte set, e.g. DID_NO_CONNECT
+		 * when the backend device has gone offline, while its status
+		 * byte is still GOOD. Such a command, or one that has been
+		 * aborted, carries no backend data, so don't parse its buffer.
+		 */
+		if (scst_cmd_completed_good(cmd) && !cmd->host_status &&
+		    !test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags)) {
 			/* Always keep track of disk capacity */
 			int buffer_size, sector_size, sh;
 			u8 *buffer;
