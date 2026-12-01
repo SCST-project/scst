@@ -47,6 +47,10 @@ struct capacity_reply_case {
 	u32 block_size;
 	/* Expected block shift, or -1 if the reply must be rejected. */
 	int shift;
+	/* Host byte of a backend failure that left the status byte GOOD. */
+	u8 host_status;
+	/* The command has been aborted. */
+	bool aborted;
 };
 
 static const struct capacity_reply_case capacity_reply_cases[] = {
@@ -66,6 +70,15 @@ static const struct capacity_reply_case capacity_reply_cases[] = {
 	{ "rc16_invalid", true, false, 809052976, -1 },
 	{ "rc16_split_zero", true, true, 0, -1 },
 	{ "rc16_split_invalid", true, true, 809052976, -1 },
+	/* Failed or aborted commands carry no backend data: ignore the buffer. */
+	{ "rc10_no_connect_change", false, false, 512, -1, DID_NO_CONNECT },
+	{ "rc10_no_connect_invalid", false, false, 809052976, -1, DID_NO_CONNECT },
+	{ "rc10_aborted_change", false, false, 512, -1, 0, true },
+	{ "rc16_no_connect_change", true, false, 512, -1, DID_NO_CONNECT },
+	{ "rc16_no_connect_zero", true, false, 0, -1, DID_NO_CONNECT },
+	{ "rc16_no_connect_invalid", true, false, 809052976, -1, DID_NO_CONNECT },
+	{ "rc16_aborted_change", true, false, 512, -1, 0, true },
+	{ "rc16_aborted_invalid", true, false, 809052976, -1, 0, true },
 };
 
 static void capacity_reply_desc(const struct capacity_reply_case *p, char *desc)
@@ -132,6 +145,9 @@ static void capacity_reply_test(struct kunit *test)
 	cmd->sense_buflen = SCST_SENSE_BUFFERSIZE;
 	cmd->completed = 1;
 	cmd->status = SAM_STAT_GOOD;
+	cmd->host_status = p->host_status;
+	if (p->aborted)
+		set_bit(SCST_CMD_ABORTED, &cmd->cmd_flags);
 	cmd->data_direction = SCST_DATA_READ;
 	cmd->bufflen = len;
 	cmd->resp_data_len = len;
@@ -146,6 +162,17 @@ static void capacity_reply_test(struct kunit *test)
 	/* The reply must reach the initiator unchanged, if at all. */
 	KUNIT_EXPECT_MEMEQ(test, buf[0], reply, first);
 	KUNIT_EXPECT_MEMEQ(test, buf[1], reply + first, len - first);
+
+	if (p->host_status || p->aborted) {
+		/* The buffer is not inspected: geometry and status are unchanged. */
+		KUNIT_EXPECT_EQ(test, dev->block_shift, CAPACITY_OLD_SHIFT);
+		KUNIT_EXPECT_EQ(test, dev->block_size, 1 << CAPACITY_OLD_SHIFT);
+		KUNIT_EXPECT_EQ(test, cmd->status, SAM_STAT_GOOD);
+		KUNIT_EXPECT_EQ(test, cmd->resp_data_len, (int)len);
+		KUNIT_EXPECT_EQ(test, cmd->data_direction, SCST_DATA_READ);
+		KUNIT_EXPECT_EQ(test, cmd->sense_valid_len, 0);
+		return;
+	}
 
 	if (p->shift >= 0) {
 		KUNIT_EXPECT_EQ(test, cmd->status, SAM_STAT_GOOD);
