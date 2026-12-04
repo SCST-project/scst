@@ -171,11 +171,9 @@ int digest_rx_data(struct iscsi_cmnd *cmnd)
 	switch (cmnd_opcode(cmnd)) {
 	case ISCSI_OP_SCSI_DATA_OUT:
 		req = cmnd->cmd_req;
-		if (unlikely(!req)) {
-			/* It can be for prelim completed commands */
-			req = cmnd;
+		/* It can be for prelim completed commands */
+		if (unlikely(!req))
 			goto out;
-		}
 		req_hdr = (struct iscsi_data_out_hdr *)&cmnd->pdu.bhs;
 		offset = be32_to_cpu(req_hdr->buffer_offset);
 		break;
