@@ -11,7 +11,7 @@ env:
 jobs:
   coverity:
     if: github.repository == 'SCST-project/scst'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout Project
         uses: actions/checkout@main
@@ -24,6 +24,14 @@ jobs:
           version="$version_without_revesion-$revision"
 
           echo "version=$version" >> $GITHUB_OUTPUT
+
+      - name: Install generic kernel headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-headers-generic
+          headers=$(dpkg-query -W -f='${Depends}' linux-headers-generic)
+          grep -Ex 'CONFIG_LIBFC=(m|y)' "/usr/src/$headers/.config"
+          echo "KDIR=/usr/src/$headers" >> "$GITHUB_ENV"
 
       - name: Run Coverity Build
         uses: vapier/coverity-scan-action@main
@@ -71,7 +79,7 @@ jobs:
           # Command to pass to cov-build.
           #
           # Default: 'make'
-          command: 'make -i cov-build'
+          command: 'make cov-build'
 
           # (Informational) The source version being built.
           #
