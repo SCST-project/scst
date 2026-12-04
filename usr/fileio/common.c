@@ -1190,7 +1190,13 @@ static void exec_request_sense(struct vdisk_cmd *vcmd)
 
 	length = min(l, length);
 
-	memcpy(address, b, length);
+	if (length > 0) {
+		if (!address) {
+			set_cmd_error(vcmd, SCST_LOAD_SENSE(scst_sense_internal_failure));
+			return;
+		}
+		memcpy(address, b, length);
+	}
 
 	if (length < reply->resp_data_len)
 		set_resp_data_len(vcmd, length);
