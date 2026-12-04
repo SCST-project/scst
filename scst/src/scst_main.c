@@ -2018,7 +2018,8 @@ assign:
 		if (res != 0) {
 			PRINT_ERROR("New device handler's %s attach() failed: %d",
 				    handler->name, res);
-			goto out;
+			/* attach() didn't complete, so skip detach(). */
+			goto out_put;
 		}
 	}
 
@@ -2068,6 +2069,7 @@ out_detach:
 		TRACE_DBG("Handler's detach() returned");
 	}
 
+out_put:
 	scst_devt_put(handler);
 	dev->handler = &scst_null_devtype;
 	dev->threads_num = scst_null_devtype.threads_num;
