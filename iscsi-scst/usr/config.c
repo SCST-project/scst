@@ -129,7 +129,7 @@ int iscsi_attr_create(int attr_size, struct __qelem *attrs_list,
 
 	attr = malloc(attr_size);
 	if (!attr)
-		goto out;
+		return -ENOMEM;
 
 	memset(attr, 0, attr_size);
 
