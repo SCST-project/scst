@@ -419,7 +419,11 @@ static void ft_send_resp_status(struct fc_frame *rx_fp, u32 status,
 	struct fcp_resp_rsp_info *info;
 	struct fc_lport *lport;
 
+	if (fr_len(rx_fp) < sizeof(*fh))
+		return;
 	fh = fc_frame_header_get(rx_fp);
+	if (!fh)
+		return;
 	FT_IO_DBG("FCP error response: did %x oxid %x status %x code %x\n",
 		  ntoh24(fh->fh_s_id), ntohs(fh->fh_ox_id), status, code);
 	lport = fr_dev(rx_fp);
