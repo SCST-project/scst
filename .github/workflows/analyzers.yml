@@ -88,6 +88,8 @@ jobs:
           - smatch
           - coccicheck
           - cppcheck
+          - clang
+          - clang-tidy
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,7 +117,7 @@ jobs:
             --mount "type=bind,src=$PWD,dst=/scst" scst-analyzers:local \
             sh -ec 'case "$1" in
               analyzer-tests) exec make analyzer-tests ANALYZER_TEST_GROUP=common ;;
-              coccicheck|cppcheck) make analyzer-tests ANALYZER_TEST_GROUP="$1" ;;
+              coccicheck|cppcheck|clang|clang-tidy) make analyzer-tests ANALYZER_TEST_GROUP="$1" ;;
             esac
             exec python3 -B scripts/ci/run-analyzer.py "$1"' -- "$ANALYZER"
       - name: Publish summary
