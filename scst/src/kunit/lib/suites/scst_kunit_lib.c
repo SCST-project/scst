@@ -11,6 +11,7 @@
 #include "../../../scst_main_test.h"
 #include "../../../scst_dlm.h"
 #include "../../../scst_dlm_test.h"
+#include "../../../scst_pres.h"
 
 struct scst_port_id_fixture {
 	unsigned int free_id;
@@ -141,6 +142,66 @@ static void scst_empty_explicit_sg_buffers(struct kunit *test)
 }
 
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+struct remote_ua_fixture {
+	int reads;
+	int fail_at;
+	int delivered;
+};
+
+static int remote_ua_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			  const char *name, void (*bast)(void *, int))
+{
+	struct remote_ua_fixture *f = kunit_get_current_test()->priv;
+	struct dlm_ua_lvb *lvb = (void *)lksb->lksb.sb_lvbptr;
+	int index = f->reads++;
+
+	if (index == f->fail_at)
+		return -EAGAIN;
+	lvb->version = 1;
+	lvb->ascq = index;
+	return 0;
+}
+
+static void remote_ua_deliver(struct scst_device *dev, struct scst_dev_registrant *reg,
+			      int key, int asc, int ascq)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct remote_ua_fixture *f = test->priv;
+
+	KUNIT_EXPECT_EQ(test, ascq, f->delivered);
+	f->delivered++;
+}
+
+static void scst_dlm_remote_ua_batch_retry(struct kunit *test)
+{
+	struct remote_ua_fixture f = { .fail_at = 1 };
+	struct scst_dev_registrant *reg;
+	struct scst_device *dev;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	reg = kunit_kzalloc(test, sizeof(*reg), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	reg->tgt_dev = kunit_kzalloc(test, sizeof(*reg->tgt_dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg->tgt_dev);
+	reg->next_rem_ua_idx = 3;
+	test->priv = &f;
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, remote_ua_lock);
+	kunit_activate_static_stub(test, scst_pr_send_ua_reg, remote_ua_deliver);
+
+	KUNIT_EXPECT_FALSE(test, scst_dlm_receive_remote_uas(dev, NULL, reg));
+	KUNIT_EXPECT_EQ(test, f.reads, 2);
+	KUNIT_EXPECT_EQ(test, f.delivered, 0);
+	f.reads = 0;
+	f.fail_at = -1;
+	KUNIT_EXPECT_TRUE(test, scst_dlm_receive_remote_uas(dev, NULL, reg));
+	KUNIT_EXPECT_EQ(test, f.delivered, 3);
+
+	kunit_deactivate_static_stub(test, scst_pr_send_ua_reg);
+	kunit_deactivate_static_stub(test, scst_dlm_lock_wait);
+	test->priv = NULL;
+}
+
 static int scst_dlm_read_nodeids_error(char **entries)
 {
 	struct kunit *test = kunit_get_current_test();
@@ -323,6 +384,7 @@ static struct kunit_case scst_lib_cases[] = {
 	KUNIT_CASE(scst_cdb_trace_bounds),
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
 	KUNIT_CASE(scst_dlm_directory_error_preserves_membership),
+	KUNIT_CASE(scst_dlm_remote_ua_batch_retry),
 #endif
 	KUNIT_CASE(scst_port_id_boundaries),
 	KUNIT_CASE(scst_lun_flat_encoding),

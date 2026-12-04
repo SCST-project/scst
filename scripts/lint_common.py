@@ -236,3 +236,18 @@ def entrypoint(main):
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2
+
+
+def forced_kernel_root(arguments, cwd, repo):
+    """Identify an external kernel tree by its forced Kbuild configuration header."""
+    roots = set()
+    for flag, value in zip(arguments, arguments[1:]):
+        if flag == "-include":
+            config = (cwd / value).resolve()
+            if config.parts[-3:] == ("include", "linux", "kconfig.h") and config.is_file():
+                roots.add(config.parents[2])
+    if len(roots) == 1:
+        root = roots.pop()
+        if not root.is_relative_to(repo) and not repo.is_relative_to(root):
+            return root
+    return None

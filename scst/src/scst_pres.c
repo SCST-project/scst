@@ -51,6 +51,7 @@
 #endif
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -513,6 +514,7 @@ void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *re
 {
 	static u8 ua[SCST_STANDARD_SENSE_LEN];
 
+	SCST_KUNIT_REDIRECT(scst_pr_send_ua_reg, dev, reg, key, asc, ascq);
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);

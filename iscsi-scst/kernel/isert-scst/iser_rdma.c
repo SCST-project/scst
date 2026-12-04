@@ -1879,10 +1879,9 @@ void isert_portal_release(struct isert_portal *portal)
 			isert_sched_conn_closed(conn);
 	}
 	portal->state = ISERT_PORTAL_INACTIVE;
+	PRINT_INFO("releasing inactive portal %p", portal);
 	isert_portal_free(portal);
 	mutex_unlock(&dev_list_mutex);
-
-	PRINT_INFO("done releasing portal %p", portal);
 }
 
 struct isert_portal *isert_portal_start(const struct sockaddr *sa, size_t addr_len)

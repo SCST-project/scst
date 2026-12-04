@@ -170,6 +170,7 @@ help:
 		'  ANALYZER_FORMAT=text|json     policy output format (default: text)' \
 		'  sparse, smatch                analyze configured modules through Kbuild' \
 		'  coccicheck                    run kernel Coccinelle report rules' \
+		'  clang, clang-tidy             run Clang Static Analyzer or clang-tidy on configured C code' \
 		'  cppcheck                      analyze fresh kernel and userspace build contexts' \
 		'  compile-commands              export configured compiler commands for tools/editors' \
 		'  COMPILE_COMMANDS=path         database output (default: compile_commands.json)' \
@@ -297,7 +298,7 @@ scs_lint:
 scs-lint-test:
 	@uv run --no-project scripts/scs_lint/test_scs_lint.py
 
-.PHONY: compile-commands compile-commands-cli cppcheck
+.PHONY: compile-commands compile-commands-cli cppcheck clang clang-tidy
 COMPILE_COMMANDS ?= $(CURDIR)/compile_commands.json
 compile-commands: export SCST_LINT_KDIR := $(KDIR)
 compile-commands:
@@ -310,9 +311,9 @@ compile-commands-cli:
 	+$(MAKE) -C usr/stpgd compile-commands
 	+$(MAKE) -C usr/events compile-commands
 
-cppcheck: export SCST_LINT_KDIR := $(KDIR)
+cppcheck clang clang-tidy: export SCST_LINT_KDIR := $(KDIR)
 cppcheck: export SCST_LINT_CC := $(CC)
-cppcheck:
+cppcheck clang clang-tidy:
 	+@$(PYTHON) -B scripts/analyzer_run.py $@
 
 # Preserve dependency order. The newer QLogic base is compiled for its target
@@ -336,7 +337,7 @@ analyzer-tests:
 	+@$(PYTHON) -B scripts/analyzer_tests.py --group "$(ANALYZER_TEST_GROUP)"
 
 .PHONY: all-lint
-all-lint: sparse smatch coccicheck cppcheck checkpatch scs_lint
+all-lint: sparse smatch coccicheck cppcheck clang clang-tidy checkpatch scs_lint
 
 all clean extraclean install uninstall:
 	if [ $@ = extraclean ]; then rm -f TAGS tags cscope.out; fi

@@ -91,6 +91,8 @@ static int nl_read(int fd, void *data, int len, bool wait)
 	msg.msg_iovlen = 2;
 
 	res = recvmsg(fd, &msg, wait ? 0 : MSG_DONTWAIT);
+	if (res < 0)
+		return -errno;
 	if (res > 0) {
 		res -= NLMSG_HDRLEN;
 		if (res < 0)
@@ -180,11 +182,11 @@ static int handle_e_add_target(int fd, const struct iscsi_kern_event *event)
 	while (1) {
 		rc = nl_read(fd, &buf[offs], event->param1_size, true);
 		if (rc < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+			if (rc == -EINTR || rc == -EAGAIN)
 				continue;
 			log_error("read netlink fd (%d) failed: %s", fd,
-				  strerror(errno));
-			send_mgmt_cmd_res(0, event->cookie, E_ADD_TARGET, -errno, NULL);
+				  strerror(-rc));
+			send_mgmt_cmd_res(0, event->cookie, E_ADD_TARGET, rc, NULL);
 			exit(1);
 		}
 		break;
@@ -197,11 +199,11 @@ static int handle_e_add_target(int fd, const struct iscsi_kern_event *event)
 		while (1) {
 			rc = nl_read(fd, &buf[offs], event->param2_size, true);
 			if (rc < 0) {
-				if (errno == EINTR || errno == EAGAIN)
+				if (rc == -EINTR || rc == -EAGAIN)
 					continue;
 				log_error("read netlink fd (%d) failed: %s", fd,
-					  strerror(errno));
-				send_mgmt_cmd_res(0, event->cookie, E_ADD_TARGET, -errno, NULL);
+					  strerror(-rc));
+				send_mgmt_cmd_res(0, event->cookie, E_ADD_TARGET, rc, NULL);
 				exit(1);
 			}
 			break;
@@ -425,11 +427,11 @@ static int handle_e_mgmt_cmd(int fd, const struct iscsi_kern_event *event)
 	while (1) {
 		rc = nl_read(fd, buf, event->param1_size, true);
 		if (rc < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+			if (rc == -EINTR || rc == -EAGAIN)
 				continue;
 			log_error("read netlink fd (%d) failed: %s", fd,
-				  strerror(errno));
-			send_mgmt_cmd_res(0, event->cookie, E_MGMT_CMD, -errno, NULL);
+				  strerror(-rc));
+			send_mgmt_cmd_res(0, event->cookie, E_MGMT_CMD, rc, NULL);
 			exit(1);
 		}
 		break;
@@ -517,11 +519,11 @@ static int handle_e_get_attr_value(int fd, const struct iscsi_kern_event *event)
 	while (1) {
 		rc = nl_read(fd, buf, event->param1_size, true);
 		if (rc < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+			if (rc == -EINTR || rc == -EAGAIN)
 				continue;
 			log_error("read netlink fd (%d) failed: %s", fd,
-				  strerror(errno));
-			send_mgmt_cmd_res(0, event->cookie, E_GET_ATTR_VALUE, -errno, NULL);
+				  strerror(-rc));
+			send_mgmt_cmd_res(0, event->cookie, E_GET_ATTR_VALUE, rc, NULL);
 			exit(1);
 		}
 		break;
@@ -849,11 +851,11 @@ static int handle_e_set_attr_value(int fd, const struct iscsi_kern_event *event)
 	while (1) {
 		rc = nl_read(fd, buf, event->param1_size, true);
 		if (rc < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+			if (rc == -EINTR || rc == -EAGAIN)
 				continue;
 			log_error("read netlink fd (%d) failed: %s", fd,
-				  strerror(errno));
-			send_mgmt_cmd_res(0, event->cookie, E_SET_ATTR_VALUE, -errno, NULL);
+				  strerror(-rc));
+			send_mgmt_cmd_res(0, event->cookie, E_SET_ATTR_VALUE, rc, NULL);
 			exit(1);
 		}
 		break;
@@ -865,11 +867,11 @@ static int handle_e_set_attr_value(int fd, const struct iscsi_kern_event *event)
 	while (1) {
 		rc = nl_read(fd, &buf[offs], event->param2_size, true);
 		if (rc < 0) {
-			if (errno == EINTR || errno == EAGAIN)
+			if (rc == -EINTR || rc == -EAGAIN)
 				continue;
 			log_error("read netlink fd (%d) failed: %s", fd,
-				  strerror(errno));
-			send_mgmt_cmd_res(0, event->cookie, E_SET_ATTR_VALUE, -errno, NULL);
+				  strerror(-rc));
+			send_mgmt_cmd_res(0, event->cookie, E_SET_ATTR_VALUE, rc, NULL);
 			exit(1);
 		}
 		break;
@@ -1245,11 +1247,11 @@ int handle_iscsi_events(int fd, bool wait)
 retry:
 	rc = nl_read(fd, &event, sizeof(event), wait);
 	if (rc < 0) {
-		if (errno == EAGAIN)
+		if (rc == -EAGAIN)
 			return -EAGAIN;
-		if (errno == EINTR)
+		if (rc == -EINTR)
 			goto retry;
-		log_error("read netlink fd (%d) failed: %s", fd, strerror(errno));
+		log_error("read netlink fd (%d) failed: %s", fd, strerror(-rc));
 		exit(1);
 	} else if (rc == 0) {
 		/*

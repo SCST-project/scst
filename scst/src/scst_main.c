@@ -446,7 +446,6 @@ struct scst_tgt *scst_register_target(struct scst_tgt_template *vtt, const char 
 	if (!tgt->tgt_name) {
 		PRINT_ERROR("Allocation of tgt name %s failed",
 			    target_name);
-		rc = -ENOMEM;
 		goto out_free_tgt;
 	}
 
@@ -457,7 +456,6 @@ struct scst_tgt *scst_register_target(struct scst_tgt_template *vtt, const char 
 	list_for_each_entry(t, &vtt->tgt_list, tgt_list_entry) {
 		if (strcmp(t->tgt_name, tgt->tgt_name) == 0) {
 			PRINT_ERROR("target %s already exists", tgt->tgt_name);
-			rc = -EEXIST;
 			goto out_unlock;
 		}
 	}

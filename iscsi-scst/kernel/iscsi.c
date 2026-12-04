@@ -1441,7 +1441,7 @@ static void cmnd_remove_data_wait_hash(struct iscsi_cmnd *cmnd)
 static void cmnd_prepare_get_rejected_immed_data(struct iscsi_cmnd *cmnd)
 {
 	struct iscsi_conn *conn = cmnd->conn;
-	struct scatterlist *sg = cmnd->sg;
+	struct scatterlist *sg;
 	char *addr;
 	u32 size, s, e;
 	unsigned int i;
@@ -2870,11 +2870,7 @@ void cmnd_tx_start(struct iscsi_cmnd *cmnd)
 			cmnd_set_sn(cmnd, 1);
 		break;
 	case ISCSI_OP_SCSI_RSP:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_SCSI_TASK_MGT_RSP:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_TEXT_RSP:
 		cmnd_set_sn(cmnd, 1);
 		break;
@@ -2902,8 +2898,6 @@ void cmnd_tx_start(struct iscsi_cmnd *cmnd)
 		cmnd->pdu.bhs.sn = (__force u32)cmnd_set_sn(cmnd, 0);
 		break;
 	case ISCSI_OP_ASYNC_MSG:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_REJECT:
 		cmnd_set_sn(cmnd, 1);
 		break;

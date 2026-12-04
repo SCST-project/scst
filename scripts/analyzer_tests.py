@@ -21,7 +21,8 @@ from coccinelle.coccicheck import rules_path
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUP_DIRS = {"common": {"tests", "sparse_smatch"}, "checkpatch": {"style"},
-              "cppcheck": {"cppcheck"}, "coccicheck": {"coccinelle"}}
+              "cppcheck": {"cppcheck"}, "coccicheck": {"coccinelle"},
+              "clang": {"clang"}, "clang-tidy": {"clang_tidy"}}
 SUITE_DIRS = set().union(*GROUP_DIRS.values())
 # Temporary, explicit exceptions for the upstream Coccinelle variadic bug.
 # Match both the test identity and reason; unrelated skips still fail CI.
@@ -120,7 +121,8 @@ def environment(group="all"):
 
 def prerequisites(env, group="all"):
     tools = {"common": {"git", "make", "cc", "cpp"}, "checkpatch": {"git", "perl", "diff"},
-             "cppcheck": {"cppcheck", "cc"}, "coccicheck": {"spatch", "cpp"}}
+             "cppcheck": {"cppcheck", "cc"}, "coccicheck": {"spatch", "cpp"},
+             "clang": {"clang", "cc"}, "clang-tidy": {"clang-tidy", "cc"}}
     selected = set().union(*tools.values()) if group == "all" else tools[group]
     missing = [tool for tool in sorted(selected) if not shutil.which(tool, path=env.get("PATH"))]
     files = []

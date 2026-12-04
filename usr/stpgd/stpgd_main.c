@@ -164,15 +164,14 @@ static int invoke_stpg(const uint8_t *device_name,
 		ret = setpgid(getpid(), getpid());
 		if (ret < 0) {
 			res = -errno;
-			PRINT_ERROR("setgid failed %d (%s)", ret, strerror(-ret));
+			PRINT_ERROR("setpgid failed: %d (%s)", res, strerror(-res));
+			_exit(EXIT_FAILURE);
 		}
 		TRACE_DBG("pgid %d (pid %d)", getpgid(getpid()), getpid());
-		ret = execve(stpg_path, args, env);
-		if (ret < 0) {
-			res = -errno;
-			PRINT_ERROR("EXEC failed %d (%s)", ret, strerror(-ret));
-		}
-		exit(0);
+		execve(stpg_path, args, env);
+		res = -errno;
+		PRINT_ERROR("execve failed: %d (%s)", res, strerror(-res));
+		_exit(EXIT_FAILURE);
 	} else if (c_pid < 0) {
 		res = -errno;
 		PRINT_ERROR("fork() failed: %d (%s)", res, strerror(-res));
@@ -242,10 +241,10 @@ static int handle_stpg_received(struct scst_event_user *event_user)
 		TRACE_DBG("k %d, pid %d", k, pids[k]);
 
 		rc = wait_until_finished(pids[k], transition_timeout, &status, k);
-		TRACE_DBG("rc %d, status %d", rc, WEXITSTATUS(status));
+		TRACE_DBG("rc %d, wait status %#x", rc, status);
 		if (rc > 0) {
 			if (res == 0)
-				res = WEXITSTATUS(status);
+				res = WIFEXITED(status) ? WEXITSTATUS(status) : -EIO;
 			continue;
 		} else if (rc < 0) {
 			if (res == 0)

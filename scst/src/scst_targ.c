@@ -2605,7 +2605,6 @@ out_complete:
 out_error:
 	scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_hardw_error));
 
-	res = SCST_EXEC_COMPLETED;
 	/* Report the result */
 	cmd->scst_cmd_done(cmd, SCST_CMD_STATE_DEFAULT, SCST_CONTEXT_SAME);
 	goto out_complete;
@@ -5449,7 +5448,6 @@ static int scst_set_mcmd_next_state(struct scst_mgmt_cmd *mcmd)
 #if !defined(__CHECKER__)
 		spin_unlock_irq(&scst_mcmd_lock);
 #endif
-		res = -1;
 		sBUG();
 	}
 	}
@@ -7600,14 +7598,9 @@ static struct scst_cmd *__scst_find_cmd_by_tag(struct scst_session *sess, u64 ta
 			 * We should return the latest not
 			 * aborted cmd with this tag.
 			 */
-			if (!res) {
+			if (!res || test_bit(SCST_CMD_ABORTED, &res->cmd_flags) ||
+			    !test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))
 				res = cmd;
-			} else {
-				if (test_bit(SCST_CMD_ABORTED, &res->cmd_flags))
-					res = cmd;
-				else if (!test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))
-					res = cmd;
-			}
 		}
 	}
 

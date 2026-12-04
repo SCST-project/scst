@@ -35,6 +35,12 @@ COPY scripts/sparse_smatch/patches/typeof-address-space.patch \
 ARG ANALYZER_REFRESH
 RUN bash /opt/scst-ci/install-analyzers smatch
 
+FROM kernel-build AS clang
+RUN dnf install -y --setopt=install_weak_deps=False clang && dnf clean all
+
+FROM kernel-build AS clang-tidy
+RUN dnf install -y --setopt=install_weak_deps=False clang-tools-extra python3-pyyaml && dnf clean all
+
 FROM kernel-build AS cppcheck
 RUN dnf install -y --setopt=install_weak_deps=False cppcheck && dnf clean all
 
