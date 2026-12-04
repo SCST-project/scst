@@ -587,7 +587,7 @@ static void scst_cm_prepare_final_sense(struct scst_cmd *ec_cmd)
 	int d_sense = scst_get_cmd_dev_d_sense(ec_cmd);
 	bool copy_sense = false;
 	int sense_to_copy = ec_cmd->sense_valid_len;
-	int sense_len = sense_to_copy;
+	int sense_len;
 
 	TRACE_ENTRY();
 

@@ -863,7 +863,6 @@ static int process_read_io(struct iscsi_conn *conn, int *closed)
 		default:
 			PRINT_CRIT_ERROR("%d %x", conn->read_state,
 					 cmnd_opcode(cmnd));
-			res = -1; /* to keep compiler happy */
 			sBUG();
 		}
 	} while (res == 0);
