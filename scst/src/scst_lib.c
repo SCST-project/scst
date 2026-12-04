@@ -4177,7 +4177,23 @@ bool __scst_is_relative_target_port_id_unique(u16 id, const struct scst_tgt *t)
 		list_for_each_entry(tgt, &tgtt->tgt_list, tgt_list_entry) {
 			if (tgt == t)
 				continue;
-			if (tgt->tgtt->is_target_enabled &&
+			/*
+			 * A target that has started unregistering stays on
+			 * tgt_list until late in scst_unregister_target(),
+			 * after tgtt->release() has freed the driver's
+			 * per-target data, so is_target_enabled() must not be
+			 * called for it. Its rel_tgt_id stays visible in
+			 * REPORT TARGET PORT GROUPS data until
+			 * scst_tg_tgt_remove_by_tgt(), so keep treating the
+			 * target as enabled, i.e. its id as a conflict, while
+			 * it is on its template's tgt_list. Note that
+			 * scst_unregister_target_template() removes the
+			 * template from scst_template_list before
+			 * unregistering its targets, so their ids are no
+			 * longer seen here from that point on.
+			 */
+			if (!tgt->tgt_unregistering &&
+			    tgt->tgtt->is_target_enabled &&
 			    !tgt->tgtt->is_target_enabled(tgt))
 				continue;
 			if (id == tgt->rel_tgt_id) {
