@@ -691,7 +691,7 @@ qla2x00_sp_compl(void *data, void *ptr, int res)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
 static int qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd, void (*done)(struct scsi_cmnd *))
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
-static int qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd);
+static int qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd)
 #else
 static enum scsi_qc_status qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd)
 #endif
