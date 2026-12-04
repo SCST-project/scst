@@ -338,7 +338,7 @@ static int iscsi_initiator_allowed(void __user *ptr)
 	/* To suppress a Coverity "tainted scalar" complaint. */
 	if (cinfo.full_initiator_name[sizeof(cinfo.full_initiator_name) - 1]) {
 		err = -EINVAL;
-		goto out_free;
+		goto out;
 	}
 #endif
 
