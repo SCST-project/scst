@@ -1028,6 +1028,7 @@ static int scst_register_device(struct scsi_device *scsidp)
 {
 	DECLARE_COMPLETION_ONSTACK(c);
 	struct scst_device *dev, *d;
+	bool sysfs_del = false;
 	int res;
 
 	TRACE_ENTRY();
@@ -1071,13 +1072,31 @@ static int scst_register_device(struct scsi_device *scsidp)
 	if (res != 0)
 		goto out_free_dev;
 
-	list_add_tail(&dev->dev_list_entry, &scst_dev_list);
-
+	/*
+	 * Don't add the device to scst_dev_list until its sysfs entries
+	 * exist, so that nothing can find it and, for example, assign a dev
+	 * handler to it while it may still be freed below.
+	 */
 	mutex_unlock(&scst_mutex);
 
 	res = scst_dev_sysfs_create(dev);
 	if (res != 0)
-		goto out_del_unlocked;
+		goto out_lock_pr_clear_dev;
+
+	mutex_lock(&scst_mutex);
+
+	list_for_each_entry(d, &scst_dev_list, dev_list_entry) {
+		if (strcmp(d->virt_name, dev->virt_name) == 0) {
+			PRINT_ERROR("Device %s already exists", dev->virt_name);
+			res = -EEXIST;
+			sysfs_del = true;
+			goto out_pr_clear_dev;
+		}
+	}
+
+	list_add_tail(&dev->dev_list_entry, &scst_dev_list);
+
+	mutex_unlock(&scst_mutex);
 
 	percpu_ref_get(&dev->refcnt);
 
@@ -1089,18 +1108,22 @@ out:
 	TRACE_EXIT_RES(res);
 	return res;
 
-out_del_unlocked:
+out_lock_pr_clear_dev:
 	mutex_lock(&scst_mutex);
-	list_del_init(&dev->dev_list_entry);
 
+out_pr_clear_dev:
 	/* If used as a forwarding source (see also tgt_forward_src). */
 	scst_pr_clear_dev(dev);
 
 out_free_dev:
+	mutex_unlock(&scst_mutex);
+	if (sysfs_del)
+		scst_dev_sysfs_del(dev);
 	dev->remove_completion = &c;
 	percpu_ref_kill(&dev->refcnt);
 	wait_for_completion(&c);
 	scst_free_device(dev);
+	goto out;
 
 out_unlock:
 	mutex_unlock(&scst_mutex);
