@@ -6132,7 +6132,6 @@ static int scst_process_devt_pass_through_mgmt_store(char *buffer, struct scst_d
 
 	if (*scst_get_next_lexem(&pp) != '\0') {
 		PRINT_ERROR("%s", "Too many parameters");
-		res = -EINVAL;
 		goto out_syntax_err;
 	}
 

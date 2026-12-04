@@ -5749,7 +5749,6 @@ out_put_buf:
 
 out_nomem:
 	scst_set_busy(cmd);
-	err = 0;
 	goto out;
 }
 
@@ -6332,7 +6331,6 @@ out_put_buf:
 
 out_nomem:
 	scst_set_busy(cmd);
-	err = 0;
 	goto out;
 }
 
