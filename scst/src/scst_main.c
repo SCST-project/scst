@@ -1122,8 +1122,6 @@ static struct scst_device *__scst_lookup_device(const struct scsi_device *scsidp
 
 static void scst_dev_del_all_luns(struct scst_device *dev)
 {
-	struct scst_acg_dev *acg_dev;
-
 	lockdep_assert_held(&scst_mutex);
 
 	/*
@@ -1131,9 +1129,11 @@ static void scst_dev_del_all_luns(struct scst_device *dev)
 	 * can unlink entries. Restart from the list head every iteration.
 	 */
 	while (!list_empty(&dev->dev_acg_dev_list)) {
-		acg_dev = list_first_entry(&dev->dev_acg_dev_list,
-					   struct scst_acg_dev,
-					   dev_acg_dev_list_entry);
+		struct scst_acg_dev *acg_dev =
+			list_first_entry(&dev->dev_acg_dev_list,
+					 struct scst_acg_dev,
+					 dev_acg_dev_list_entry);
+
 		scst_acg_del_lun(acg_dev->acg, acg_dev->lun, true);
 	}
 }
