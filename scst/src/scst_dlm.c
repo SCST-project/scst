@@ -227,6 +227,16 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
 
+static void scst_dlm_release_sent_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
+{
+	struct scst_dlm_rem_ua *ua, *next;
+
+	list_for_each_entry_safe(ua, next, &reg->sent_rem_ua_list, rem_ua_list_entry) {
+		scst_dlm_rm_rem_ua_ls(ls, ua);
+		scst_dlm_pr_reg_release_rem_ua(ua);
+	}
+}
+
 static void scst_dlm_pr_rm_reg_ls(dlm_lockspace_t *ls,
 				  struct scst_dev_registrant *reg,
 				  bool include_rem_ua)
@@ -240,11 +250,7 @@ static void scst_dlm_pr_rm_reg_ls(dlm_lockspace_t *ls,
 		}
 		reg->next_rem_ua_idx = 0;
 
-		/* Drop the items on the sent list */
-		list_for_each_entry_safe(ua, tmp, &reg->sent_rem_ua_list, rem_ua_list_entry) {
-			scst_dlm_rm_rem_ua_ls(ls, ua);
-			scst_dlm_pr_reg_release_rem_ua(ua);
-		}
+		scst_dlm_release_sent_uas(ls, reg);
 	}
 
 	if (!reg->lksb.lksb.sb_lkid)
@@ -332,8 +338,7 @@ bool scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
 	list_for_each_entry_safe(ua, next, &received, rem_ua_list_entry) {
 		if (i == reg->next_rem_ua_idx && reg->tgt_dev)
 			scst_pr_send_ua_reg(dev, reg, ua->key, ua->asc, ua->ascq);
-		list_del(&ua->rem_ua_list_entry);
-		scst_dlm_free_rem_ua(ua);
+		scst_dlm_pr_reg_release_rem_ua(ua);
 	}
 
 	return i == reg->next_rem_ua_idx;
@@ -616,15 +621,8 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			 * If the destination has consumed all the UAs, then
 			 * remove any that we sent and recorded.
 			 */
-			if (reg->next_rem_ua_idx == 0) {
-				while (!list_empty(&reg->sent_rem_ua_list)) {
-					ua = list_first_entry(&reg->sent_rem_ua_list,
-							      struct scst_dlm_rem_ua,
-							      rem_ua_list_entry);
-					scst_dlm_rm_rem_ua_ls(ls, ua);
-					scst_dlm_pr_reg_release_rem_ua(ua);
-				}
-			}
+			if (reg->next_rem_ua_idx == 0)
+				scst_dlm_release_sent_uas(ls, reg);
 
 			/*
 			 * Do we have UA's to deliver for this registrant?
