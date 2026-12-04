@@ -4,5 +4,120 @@
     "Clang Static Analyzer runs its native default C checkers on each configured translation unit. Native path reports are retained.",
     "Reviewed exceptions match the exact repository file, line, check and message."
   ],
-  "exceptions": []
+  "exceptions": [
+    {
+      "file": "iscsi-scst/kernel/iscsi.c",
+      "line": 593,
+      "check": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "reason": "LIST_HEAD initializes both links. On the reported empty path the safe iterator reaches its sentinel without visiting an element."
+    },
+    {
+      "file": "iscsi-scst/kernel/isert-scst/iser_pdu.c",
+      "line": 479,
+      "check": "core.NullDereference",
+      "message": "Access to field 'wr' results in a dereference of a null pointer (loaded from variable 'first_pdu')",
+      "reason": "QueuedCommands is clamped before assignment. Twice that depth plus 32 is positive, and allocation failures leave before posting the list."
+    },
+    {
+      "file": "iscsi-scst/usr/chap.c",
+      "line": 491,
+      "check": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '%' is a garbage value",
+      "reason": "chap_rand returns a negative errno on open or read failure, and succeeds only after filling the entire value."
+    },
+    {
+      "file": "iscsi-scst/usr/isns.c",
+      "line": 619,
+      "check": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "reason": "list_del calls remque before free. The next iteration reads the updated head."
+    },
+    {
+      "file": "iscsi-scst/usr/isns.c",
+      "line": 1159,
+      "check": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '==' is a garbage value",
+      "reason": "getsockname succeeded on this bound Internet socket and filled the family before its port is selected."
+    },
+    {
+      "file": "iscsi-scst/usr/target.c",
+      "line": 293,
+      "check": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '!=' is a garbage value",
+      "reason": "Successful getsockname and getnameinfo precede the family comparison on this listening socket."
+    },
+    {
+      "file": "iscsi-scst/usr/target.c",
+      "line": 495,
+      "check": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '==' is a garbage value",
+      "reason": "getsockname filled the Internet socket address and getnameinfo succeeded before the redirect address is formatted."
+    },
+    {
+      "file": "scst/src/dev_handlers/scst_vdisk_main.c",
+      "line": 604,
+      "check": "core.CallAndMessage",
+      "message": "1st function call argument is an uninitialized value",
+      "reason": "The device backend type is fixed at creation. The file-open path cannot become the block backend across sysfs_create_file."
+    },
+    {
+      "file": "scst/src/scst_event.c",
+      "line": 583,
+      "check": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "reason": "The release helper unlinks the queued entry before freeing it. The next iteration loads the updated head under scst_event_mutex."
+    },
+    {
+      "file": "scst/src/scst_event.c",
+      "line": 587,
+      "check": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "reason": "The release helper unlinks the processing entry before freeing it. The next iteration loads the updated head under scst_event_mutex."
+    },
+    {
+      "file": "scst/src/scst_lib.c",
+      "line": 6412,
+      "check": "core.CallAndMessage",
+      "message": "1st function call argument is an uninitialized value",
+      "reason": "The IS_ERR path returns PTR_ERR, which is nonzero. A successful open initializes bdev_desc.bdev."
+    },
+    {
+      "file": "scst/src/scst_lib.c",
+      "line": 13443,
+      "check": "core.NullDereference",
+      "message": "Dereference of null pointer",
+      "reason": "The list cursor visits linked commands under sess_list_lock. A NULL exclusion cannot equal a linked command."
+    },
+    {
+      "file": "scst/src/scst_lib.c",
+      "line": 13753,
+      "check": "core.NullDereference",
+      "message": "Dereference of null pointer",
+      "reason": "A linked target device cannot equal a NULL exclusion. The list iterator advances through the device list under dev_lock."
+    }
+  ],
+  "kernel_exceptions": [
+    {
+      "file": "arch/x86/include/asm/paravirt.h",
+      "line": 506,
+      "check": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    },
+    {
+      "file": "arch/x86/include/asm/paravirt.h",
+      "line": 512,
+      "check": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    },
+    {
+      "file": "arch/x86/include/asm/paravirt.h",
+      "line": 517,
+      "check": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    }
+  ]
 }

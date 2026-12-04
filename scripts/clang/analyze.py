@@ -20,7 +20,7 @@ from analyzer_policy import CLANG_TOOLS, load_policy  # noqa: E402
 from analyzer_report import show_result  # noqa: E402
 from clang.commands import frontend_args  # noqa: E402
 from compile_commands import collect, read_database, write_json  # noqa: E402
-from lint_common import entrypoint, log_path, report_lock, run  # noqa: E402
+from lint_common import entrypoint, forced_kernel_root, log_path, report_lock, run  # noqa: E402
 from lint_kbuild import build_lock  # noqa: E402
 from lint_scope import tracked_sources  # noqa: E402
 
@@ -117,6 +117,32 @@ def analyze_unit(tool, entry, directory, policy, log):
     return list(plist_findings(plist, cwd) if tool == "clang" else tidy_findings(directory, source, cwd))
 
 
+def diagnostic_exception(item, root, kernel, policy):
+    path = Path(item["file"])
+    if path.is_relative_to(root):
+        relative = str(path.relative_to(root))
+        item["file"] = relative
+        locations = policy["exceptions"]
+        for rule in policy.get("macro_exceptions", []):
+            if rule["check"] == item["check"] and rule["message"] == item["message"]:
+                line = path.read_bytes().splitlines()[item["line"] - 1]
+                if line[item["column"] - 1:].startswith(rule["macro"].encode() + b"("):
+                    return rule["reason"]
+    elif kernel and path.is_relative_to(kernel):
+        header = path.relative_to(kernel)
+        relative = str(header)
+        if path.suffix == ".h" and (header.parts[0] == "include" or
+                                    header.parts[:1] == ("arch",) and header.parts[2:3] == ("include",)):
+            for rule in policy.get("kernel_header_checks", []):
+                if rule["check"] == item["check"]:
+                    return rule["reason"]
+        locations = policy.get("kernel_exceptions", [])
+    else:
+        return None
+    return next((rule["reason"] for rule in locations if rule["file"] == relative and
+                 all(rule[key] == item[key] for key in ("line", "check", "message"))), None)
+
+
 def execute(root, tool, database=None):
     with report_lock(root, tool), build_lock(root):
         log = log_path(root, tool + ".log")
@@ -143,13 +169,9 @@ def execute(root, tool, database=None):
                 unit = directory / f"{index:04d}"
                 try:
                     findings = analyze_unit(tool, entry, unit, policy, log)
+                    kernel = forced_kernel_root(entry["arguments"], Path(entry["directory"]), root)
                     for item in findings:
-                        path = Path(item["file"])
-                        if path.is_relative_to(root):
-                            item["file"] = str(path.relative_to(root))
-                        item["exception"] = next((rule["reason"] for rule in policy["exceptions"]
-                                                  if all(rule[k] == item[k] for k in
-                                                         ("file", "line", "check", "message"))), None)
+                        item["exception"] = diagnostic_exception(item, root, kernel, policy)
                     report["diagnostics"].extend(findings)
                     report["completed_commands"].append(name)
                 except (OSError, ValueError, TypeError, KeyError, IndexError,

@@ -27,13 +27,15 @@ KBUILD_SCHEMA = {
 }
 BASIC_SCHEMA = {"version": int, "notes": [str]}
 CLANG_TOOLS = ("clang", "clang-tidy")
-CLANG_SCHEMA = {**BASIC_SCHEMA, "exceptions": [
-    {"file": str, "line": int, "check": str, "message": str, "reason": str}]}
+CLANG_LOCATION = {"file": str, "line": int, "check": str, "message": str, "reason": str}
+CLANG_SCHEMA = {**BASIC_SCHEMA, "exceptions": [CLANG_LOCATION]}
 BASIC_POLICIES = ("coccicheck", "cppcheck", "checkpatch", "scs_lint", *CLANG_TOOLS)
 POLICIES = ("common", "sparse", "smatch", *BASIC_POLICIES)
 ANALYZER_SCHEMAS = {
-    "clang": CLANG_SCHEMA,
-    "clang-tidy": {**CLANG_SCHEMA, "checks": [str]},
+    "clang": {**CLANG_SCHEMA, "kernel_exceptions": [CLANG_LOCATION]},
+    "clang-tidy": {**CLANG_SCHEMA, "checks": [str],
+                   "kernel_header_checks": [{"check": str, "reason": str}],
+                   "macro_exceptions": [{"macro": str, "check": str, "message": str, "reason": str}]},
     "checkpatch": {**BASIC_SCHEMA, "strict": bool, "max_line_length": int,
                    "disabled_checks": [{"id": str, "reason": str}],
                    "version_comparisons": {
@@ -101,7 +103,7 @@ def read_policy(path: Path, name="common") -> dict:
         raise ValueError(f"{path}: unsupported policy version")
     if name in BASIC_POLICIES:
         if name in CLANG_TOOLS:
-            for rule in policy["exceptions"]:
+            for rule in policy["exceptions"] + policy.get("kernel_exceptions", []):
                 relative_path(rule["file"], str(path))
                 if rule["line"] < 1 or not re.fullmatch(r"[a-zA-Z][\w.-]+", rule["check"]):
                     raise ValueError(f"{path}: expected an exact check and positive line")
@@ -111,6 +113,12 @@ def read_policy(path: Path, name="common") -> dict:
                     any(not re.fullmatch(r"[a-z][a-z0-9-]+", check) or
                         check.startswith(("clang-analyzer-", "clang-diagnostic-")) for check in checks)):
                 raise ValueError(f"{path}: expected unique clang-tidy check names")
+            for rule in policy["kernel_header_checks"] + policy["macro_exceptions"]:
+                if rule["check"] not in checks:
+                    raise ValueError(f"{path}: exception must name an enabled check")
+            for rule in policy["macro_exceptions"]:
+                if not re.fullmatch(r"[a-zA-Z_]\w*", rule["macro"]):
+                    raise ValueError(f"{path}: expected an exact macro name")
         if name == "checkpatch":
             ids = [entry["id"] for entry in policy["disabled_checks"]]
             if len(ids) != len(set(ids)) or any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", x) for x in ids):
@@ -243,6 +251,13 @@ def clang_policy_lines(policy):
     lines = ["Enabled clang-tidy checks: " + ", ".join(policy["checks"])] if "checks" in policy else []
     lines.extend(f"Exception: {row['file']}:{row['line']} [{row['check']}] "
                  f"{row['message']} — {row['reason']}" for row in policy.get("exceptions", []))
+    for row in policy.get("kernel_exceptions", []):
+        lines.append(f"Kernel: {row['file']}:{row['line']} [{row['check']}] "
+                     f"{row['message']} — {row['reason']}")
+    for row in policy.get("kernel_header_checks", []):
+        lines.append(f"Kernel headers: [{row['check']}] — {row['reason']}")
+    for row in policy.get("macro_exceptions", []):
+        lines.append(f"Macro: {row['macro']} [{row['check']}] {row['message']} — {row['reason']}")
     return lines
 
 

@@ -273,10 +273,14 @@ timing profile even for a clean input. It requires PyYAML to read that export.
 Neither tool applies fixes. The driver preserves the original and replayed
 commands and native streams under `.cache/lint/`.
 
-Both policies start with empty diagnostic exception lists. A reviewed
-`exceptions` entry matches a repository-relative `file`, a one-based `line`,
-the exact native `check` and `message`, and records a `reason`. Inspect the
-declarations with `make analyzer-policy ANALYZER=clang` or `ANALYZER=clang-tidy`.
+A reviewed `exceptions` entry matches a repository-relative file, line, check
+and message. Clang's `kernel_exceptions` use the same fields relative to the
+external kernel tree selected by the command's forced Kconfig header.
+For clang-tidy, `kernel_header_checks` marks the listed checks advisory in that
+tree's include directories. `macro_exceptions` requires the exact check and
+message at the start of the named macro invocation in project source. Each
+exception records its reason. Inspect declarations with
+`make analyzer-policy ANALYZER=clang` or `ANALYZER=clang-tidy`.
 Only completed diagnostics can match. Compiler command, frontend and missing
 report failures mark the run incomplete. Headers are analyzed through their
 consumers and can produce findings.

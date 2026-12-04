@@ -36,6 +36,41 @@ class ClangTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 frontend_args(dict(self.entry, arguments=self.args + extra))
 
+    def test_macro_exception_requires_exact_token_location_and_check(self):
+        self.source.write_text(" list_for_each_entry_rcu(item, head, member) {}\n")
+        rule = dict(macro="list_for_each_entry_rcu", check="example-check",
+                    message="size", reason="pointer load")
+        policy = dict(exceptions=[], macro_exceptions=[rule])
+        finding = dict(file=str(self.source), line=1, column=2, check="example-check", message="size")
+        for change, expected in (({}, "pointer load"), ({"column": 3}, None),
+                                 ({"message": "other"}, None), ({"check": "other"}, None)):
+            self.assertEqual(analyze.diagnostic_exception({**finding, **change}, self.root, None,
+                                                         policy), expected)
+
+    def test_kernel_exceptions_require_the_configured_external_header(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            config = tree / "include/linux/kconfig.h"
+            config.parent.mkdir(parents=True)
+            config.touch()
+            kernel = analyze.forced_kernel_root(["-include", "include/linux/kconfig.h"],
+                                                tree, self.root)
+            self.assertEqual(kernel, tree)
+            header = tree / "include/linux/asm.h"
+            finding = dict(file=str(header), line=2, column=1, check="core.Test", message="value")
+            rule = dict(finding, file="include/linux/asm.h", reason="inline asm")
+            policy = dict(exceptions=[], kernel_exceptions=[rule])
+            for change, expected in (({}, "inline asm"), ({"line": 3}, None),
+                                     ({"file": str(self.source)}, None)):
+                self.assertEqual(analyze.diagnostic_exception({**finding, **change}, self.root,
+                                                             kernel, policy), expected)
+            self.assertIsNone(analyze.diagnostic_exception(finding.copy(), self.root, None, policy))
+            policy = dict(exceptions=[], kernel_header_checks=[dict(check="core.Test", reason="kernel")])
+            for path, expected in ((header, "kernel"), (tree / "drivers/test.h", None),
+                                   (self.source, None), (header.with_suffix(".c"), None)):
+                self.assertEqual(analyze.diagnostic_exception(dict(finding, file=str(path)),
+                                                             self.root, kernel, policy), expected)
+
     def test_duplicate_contexts_and_exact_exceptions(self):
         db = self.root / "compile_commands.json"
         db.write_text(json.dumps([self.entry, dict(self.entry, arguments=self.args + ["-DSECOND"])]))
