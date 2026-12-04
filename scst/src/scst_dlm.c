@@ -108,6 +108,15 @@ out:
 	return res;
 }
 
+SCST_KUNIT_VISIBLE
+int scst_dlm_submit_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			 const char *name, void (*bast)(void *, int))
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_submit_lock, ls, mode, lksb, flags, name, bast);
+	return dlm_lock(ls, mode, &lksb->lksb, flags, (void *)name, name ? strlen(name) : 0,
+			0, scst_dlm_ast, lksb, bast);
+}
+
 /**
  * scst_dlm_lock_wait - Wait until a DLM lock has been granted
  * @ls:     DLM lock space.
@@ -117,16 +126,13 @@ out:
  * @name:   DLM lock name. Only required for non-conversion requests.
  * @bast:   AST to be invoked in case this lock blocks another one.
  */
-static int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode,
-			      struct scst_lksb *lksb, int flags,
+static int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
 			      const char *name, void (*bast)(void *, int))
 {
 	int res;
 
 	init_completion(&lksb->completion);
-	res = dlm_lock(ls, mode, &lksb->lksb, flags,
-		       (void *)name, name ? strlen(name) : 0, 0,
-			    scst_dlm_ast, lksb, bast);
+	res = scst_dlm_submit_lock(ls, mode, lksb, flags, name, bast);
 	if (res < 0)
 		goto out;
 	/*
@@ -327,8 +333,9 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
  * whole batch before delivery so a transient read failure can be retried
  * without losing an entry or delivering the preceding entries twice.
  */
-static void scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
-					struct scst_dev_registrant *reg, bool *modified_lvb)
+SCST_KUNIT_VISIBLE
+void scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+				 struct scst_dev_registrant *reg, bool *modified_lvb)
 {
 	struct scst_dlm_rem_ua *ua, *next;
 	LIST_HEAD(received);
@@ -1481,12 +1488,14 @@ unlock_ls:
 }
 
 /* Read and acknowledge the latest registrant queues under PR_DATA_LOCK. */
-static int scst_read_pr_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
+SCST_KUNIT_VISIBLE
+int scst_read_pr_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
 {
 	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
 	int flags = DLM_LKF_CONVERT;
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_read_pr_lvb, dev, ls, modified_lvb);
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
@@ -1508,6 +1517,13 @@ static int scst_read_pr_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *
 	return res;
 }
 
+SCST_KUNIT_VISIBLE
+int scst_dlm_submit_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_submit_unlock, ls, lksb);
+	return dlm_unlock(ls, lksb->lksb.sb_lkid, 0, &lksb->lksb, lksb);
+}
+
 /*
  * These NOQUEUE grants have no blocking AST, pending conversions or
  * value block to write. Keep the status block until the unlock AST
@@ -1516,7 +1532,7 @@ static int scst_read_pr_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *
 static void scst_dlm_unlock_noqueue(dlm_lockspace_t *ls, struct scst_lksb *lksb)
 {
 	for (;;) {
-		int res = dlm_unlock(ls, lksb->lksb.sb_lkid, 0, &lksb->lksb, lksb);
+		int res = scst_dlm_submit_unlock(ls, lksb);
 
 		if (!res)
 			break;
@@ -1533,7 +1549,8 @@ static void scst_dlm_unlock_noqueue(dlm_lockspace_t *ls, struct scst_lksb *lksb)
  * before reading the current LVB, just as when joining a lockspace. Do
  * not wait for PR_LOCK under ls_mutex: its owner may need our BAST work.
  */
-static void scst_retry_remote_uas(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_retry_remote_uas(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(to_delayed_work(work),
 						       struct scst_pr_dlm_data, retry_ua_work);

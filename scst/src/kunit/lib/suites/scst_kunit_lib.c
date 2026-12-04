@@ -11,6 +11,7 @@
 #include "../../../scst_main_test.h"
 #include "../../../scst_dlm.h"
 #include "../../../scst_dlm_test.h"
+#include "../../../scst_pres.h"
 
 struct scst_port_id_fixture {
 	unsigned int free_id;
@@ -141,6 +142,192 @@ static void scst_empty_explicit_sg_buffers(struct kunit *test)
 }
 
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+struct remote_ua_fixture {
+	struct scst_pr_dlm_data dlm;
+	struct scst_dev_registrant *reg;
+	struct completion retry_due;
+	struct work_struct ast_work;
+	struct scst_lksb *pr_lksb;
+	struct scst_lksb *ast_lksb;
+	int ast_status;
+	int ua_unlocks;
+	int pr_unlocks;
+	bool pr_busy;
+	bool modified_lvb;
+	int reads;
+	int fail_at;
+	int delivered;
+};
+
+static void remote_ua_ast_work(struct work_struct *work)
+{
+	struct remote_ua_fixture *f = container_of(work, struct remote_ua_fixture, ast_work);
+	struct scst_lksb *lksb = f->ast_lksb;
+
+	lksb->lksb.sb_status = f->ast_status;
+	complete(&lksb->completion);
+}
+
+static int remote_ua_schedule_ast(struct remote_ua_fixture *f, struct scst_lksb *lksb, int status)
+{
+	f->ast_lksb = lksb;
+	f->ast_status = status;
+	schedule_work(&f->ast_work);
+	return 0;
+}
+
+static int remote_ua_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			  const char *name, void (*bast)(void *, int))
+{
+	static const char * const names[] = { "pr_reg_07_ua_00", "pr_reg_07_ua_01",
+					      "pr_reg_07_ua_02" };
+	struct kunit *test = kunit_get_current_test();
+	struct remote_ua_fixture *f = test->priv;
+	struct dlm_ua_lvb *lvb = (void *)lksb->lksb.sb_lvbptr;
+	int index;
+
+	if (!strcmp(name, PR_LOCK)) {
+		KUNIT_EXPECT_EQ(test, mode, DLM_LOCK_EX);
+		KUNIT_EXPECT_TRUE(test, flags & DLM_LKF_NOQUEUE);
+		lksb->lksb.sb_lkid = 42;
+		f->pr_lksb = lksb;
+		return remote_ua_schedule_ast(f, lksb, f->pr_busy ? -EAGAIN : 0);
+	}
+	index = match_string(names, ARRAY_SIZE(names), name);
+	KUNIT_EXPECT_GE(test, index, 0);
+	f->reads++;
+	KUNIT_EXPECT_EQ(test, mode, DLM_LOCK_PR);
+	KUNIT_EXPECT_EQ(test, flags, DLM_LKF_NOQUEUE | DLM_LKF_VALBLK);
+	if (index < 0)
+		return -EINVAL;
+	lksb->lksb.sb_lkid = index + 1;
+	if (index == f->fail_at)
+		return remote_ua_schedule_ast(f, lksb, -EAGAIN);
+	lvb->version = 1;
+	lvb->ascq = index;
+	return remote_ua_schedule_ast(f, lksb, 0);
+}
+
+static int remote_ua_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct remote_ua_fixture *f = test->priv;
+
+	KUNIT_EXPECT_FALSE(test, completion_done(&lksb->completion));
+	if (lksb == f->pr_lksb) {
+		KUNIT_EXPECT_EQ(test, lksb->lksb.sb_lkid, 42U);
+		f->pr_unlocks++;
+	} else {
+		KUNIT_EXPECT_GE(test, lksb->lksb.sb_lkid, 1U);
+		KUNIT_EXPECT_LE(test, lksb->lksb.sb_lkid, 3U);
+		f->ua_unlocks++;
+	}
+	return remote_ua_schedule_ast(f, lksb, -DLM_EUNLOCK);
+}
+
+static void remote_ua_deliver(struct scst_device *dev, struct scst_dev_registrant *reg,
+			      int key, int asc, int ascq)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct remote_ua_fixture *f = test->priv;
+
+	KUNIT_EXPECT_EQ(test, ascq, f->delivered);
+	f->delivered++;
+}
+
+/*
+ * KUnit static stubs are task-scoped. Signal the timer here and run the
+ * production retry callback in the test task once the work has fired.
+ */
+static void remote_ua_retry_due(struct work_struct *work)
+{
+	struct remote_ua_fixture *f = container_of(to_delayed_work(work),
+						   struct remote_ua_fixture, dlm.retry_ua_work);
+
+	complete(&f->retry_due);
+}
+
+static int remote_ua_read_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
+{
+	struct remote_ua_fixture *f = kunit_get_current_test()->priv;
+
+	scst_dlm_receive_remote_uas(dev, ls, f->reg, modified_lvb);
+	f->modified_lvb = *modified_lvb;
+	return 0;
+}
+
+static void scst_dlm_remote_ua_batch_retry(struct kunit *test)
+{
+	struct remote_ua_fixture *f;
+	struct pr_reg_lvb *reg_lvb;
+	struct scst_dev_registrant *reg;
+	struct scst_device *dev;
+
+	f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	reg = kunit_kzalloc(test, sizeof(*reg), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	reg->tgt_dev = kunit_kzalloc(test, sizeof(*reg->tgt_dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg->tgt_dev);
+	reg->dlm_idx = 7;
+	reg->next_rem_ua_idx = 3;
+	reg_lvb = (void *)reg->lvb;
+	reg_lvb->next_rem_ua_idx = cpu_to_be16(3);
+	f->reg = reg;
+	f->fail_at = 1;
+	dev->pr_dlm = &f->dlm;
+	f->dlm.dev = dev;
+	f->dlm.ls = (dlm_lockspace_t *)f;
+	f->dlm.upd_wq = system_wq;
+	mutex_init(&f->dlm.ls_mutex);
+	init_completion(&f->retry_due);
+	INIT_DELAYED_WORK(&f->dlm.retry_ua_work, remote_ua_retry_due);
+	INIT_WORK(&f->ast_work, remote_ua_ast_work);
+	test->priv = f;
+	kunit_activate_static_stub(test, scst_dlm_submit_lock, remote_ua_lock);
+	kunit_activate_static_stub(test, scst_dlm_submit_unlock, remote_ua_unlock);
+	kunit_activate_static_stub(test, scst_pr_send_ua_reg, remote_ua_deliver);
+	kunit_activate_static_stub(test, scst_read_pr_lvb, remote_ua_read_lvb);
+
+	scst_dlm_receive_remote_uas(dev, f->dlm.ls, reg, &f->modified_lvb);
+	KUNIT_EXPECT_EQ(test, reg->next_rem_ua_idx, 3);
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(reg_lvb->next_rem_ua_idx), 3);
+	KUNIT_EXPECT_FALSE(test, f->modified_lvb);
+	KUNIT_EXPECT_EQ(test, f->reads, 2);
+	KUNIT_EXPECT_EQ(test, f->delivered, 0);
+	KUNIT_EXPECT_EQ(test, f->ua_unlocks, 1);
+	flush_delayed_work(&f->dlm.retry_ua_work);
+	KUNIT_EXPECT_TRUE(test, try_wait_for_completion(&f->retry_due));
+
+	f->pr_busy = true;
+	scst_retry_remote_uas(&f->dlm.retry_ua_work.work);
+	KUNIT_EXPECT_EQ(test, f->reads, 2);
+	flush_delayed_work(&f->dlm.retry_ua_work);
+	KUNIT_EXPECT_TRUE(test, try_wait_for_completion(&f->retry_due));
+
+	KUNIT_EXPECT_EQ(test, f->pr_unlocks, 0);
+	f->pr_busy = false;
+	f->fail_at = -1;
+	scst_retry_remote_uas(&f->dlm.retry_ua_work.work);
+	flush_work(&f->ast_work);
+	KUNIT_EXPECT_EQ(test, f->pr_unlocks, 1);
+	KUNIT_EXPECT_EQ(test, f->ua_unlocks, 4);
+	KUNIT_EXPECT_EQ(test, f->reads, 5);
+	KUNIT_EXPECT_EQ(test, f->delivered, 3);
+	KUNIT_EXPECT_EQ(test, reg->next_rem_ua_idx, 0);
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(reg_lvb->next_rem_ua_idx), 0);
+	KUNIT_EXPECT_TRUE(test, f->modified_lvb);
+	flush_delayed_work(&f->dlm.retry_ua_work);
+	KUNIT_EXPECT_FALSE(test, completion_done(&f->retry_due));
+	kunit_deactivate_static_stub(test, scst_read_pr_lvb);
+	kunit_deactivate_static_stub(test, scst_pr_send_ua_reg);
+	kunit_deactivate_static_stub(test, scst_dlm_submit_unlock);
+	kunit_deactivate_static_stub(test, scst_dlm_submit_lock);
+	test->priv = NULL;
+}
+
 static int scst_dlm_read_nodeids_error(char **entries)
 {
 	struct kunit *test = kunit_get_current_test();
@@ -323,6 +510,7 @@ static struct kunit_case scst_lib_cases[] = {
 	KUNIT_CASE(scst_cdb_trace_bounds),
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
 	KUNIT_CASE(scst_dlm_directory_error_preserves_membership),
+	KUNIT_CASE(scst_dlm_remote_ua_batch_retry),
 #endif
 	KUNIT_CASE(scst_port_id_boundaries),
 	KUNIT_CASE(scst_lun_flat_encoding),
