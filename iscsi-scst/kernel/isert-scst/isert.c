@@ -112,11 +112,7 @@ static void isert_update_len_sn(struct iscsi_cmnd *cmnd)
 			cmnd_set_sn(cmnd, 1);
 		break;
 	case ISCSI_OP_SCSI_RSP:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_SCSI_TASK_MGT_RSP:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_TEXT_RSP:
 		cmnd_set_sn(cmnd, 1);
 		break;
@@ -135,8 +131,6 @@ static void isert_update_len_sn(struct iscsi_cmnd *cmnd)
 		cmnd->pdu.bhs.sn = (__force u32)cmnd_set_sn(cmnd, 0);
 		break;
 	case ISCSI_OP_ASYNC_MSG:
-		cmnd_set_sn(cmnd, 1);
-		break;
 	case ISCSI_OP_REJECT:
 		cmnd_set_sn(cmnd, 1);
 		break;
