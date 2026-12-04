@@ -2222,7 +2222,7 @@ static int dev_user_reply_get_cmd(const struct file *file,
 	int res = 0, rc;
 	struct scst_user_dev *dev;
 	struct scst_user_reply_cmd reply;
-	uintptr_t ureply;
+	u64 ureply;
 
 	TRACE_ENTRY();
 
@@ -2243,7 +2243,7 @@ static int dev_user_reply_get_cmd(const struct file *file,
 		  dev->name);
 
 	if (ureply != 0) {
-		void __user *u = (void __user *)ureply;
+		void __user *u = (void __user *)(unsigned long)ureply;
 
 		rc = copy_from_user(&reply, u, sizeof(reply));
 		if (unlikely(rc != 0)) {
@@ -2272,6 +2272,7 @@ static int dev_user_reply_get_multi(const struct file *file,
 	int res = 0, rc;
 	struct scst_user_dev *dev = file->private_data;
 	struct scst_user_reply_cmd __user *replies;
+	u64 ureplies;
 	s16 i, replies_cnt, replies_done = 0, cmds_cnt = 0;
 
 	TRACE_ENTRY();
@@ -2299,13 +2300,14 @@ static int dev_user_reply_get_multi(const struct file *file,
 		goto get_cmds;
 
 	/* get_user() can't be used with 64-bit values on x86_32 */
-	rc = copy_from_user(&replies, &gm->preplies, sizeof(replies));
+	rc = copy_from_user(&ureplies, &gm->preplies, sizeof(ureplies));
 	if (unlikely(rc != 0)) {
 		PRINT_ERROR("Unable to get preply");
 		res = -EFAULT;
 		goto out;
 	}
 
+	replies = (void __user *)(unsigned long)ureplies;
 	for (i = 0; i < replies_cnt; i++) {
 		struct scst_user_reply_cmd reply;
 
