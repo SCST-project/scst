@@ -1441,7 +1441,7 @@ static void cmnd_remove_data_wait_hash(struct iscsi_cmnd *cmnd)
 static void cmnd_prepare_get_rejected_immed_data(struct iscsi_cmnd *cmnd)
 {
 	struct iscsi_conn *conn = cmnd->conn;
-	struct scatterlist *sg = cmnd->sg;
+	struct scatterlist *sg;
 	char *addr;
 	u32 size, s, e;
 	unsigned int i;

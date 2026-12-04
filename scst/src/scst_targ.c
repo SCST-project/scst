@@ -2605,7 +2605,6 @@ out_complete:
 out_error:
 	scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_hardw_error));
 
-	res = SCST_EXEC_COMPLETED;
 	/* Report the result */
 	cmd->scst_cmd_done(cmd, SCST_CMD_STATE_DEFAULT, SCST_CONTEXT_SAME);
 	goto out_complete;
@@ -5449,7 +5448,6 @@ static int scst_set_mcmd_next_state(struct scst_mgmt_cmd *mcmd)
 #if !defined(__CHECKER__)
 		spin_unlock_irq(&scst_mcmd_lock);
 #endif
-		res = -1;
 		sBUG();
 	}
 	}
