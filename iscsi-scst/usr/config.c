@@ -649,7 +649,7 @@ static int netmask_match_v4(const struct sockaddr_in *sa1,
 			    const struct sockaddr_in *sa2,
 			    uint32_t mbit)
 {
-	uint32_t s1, s2, mask = ~((1 << (32 - mbit)) - 1);
+	uint32_t s1, s2, mask = mbit ? UINT32_MAX << (32 - mbit) : 0;
 
 	s1 = htonl(sa1->sin_addr.s_addr);
 	s2 = htonl(sa2->sin_addr.s_addr);
@@ -667,12 +667,17 @@ static int netmask_match(const union sockaddress *sa1, const union sockaddress *
 			 const char *buf)
 {
 	unsigned long mbit;
-	uint8_t family = sa1->sa.sa_family;
+	sa_family_t family = sa1->sa.sa_family;
+	char *end;
 
-	mbit = strtoul(buf, NULL, 0);
-	if (mbit == ULONG_MAX ||
-	    (family == AF_INET && mbit > 31) ||
-	    (family == AF_INET6 && mbit > 127))
+	mbit = strtoul(buf, &end, 0);
+	if (end == buf)
+		return 0;
+	while (isspace((unsigned char)*end))
+		end++;
+	if (*end ||
+	    (family == AF_INET && mbit > 32) ||
+	    (family == AF_INET6 && mbit > 128))
 		return 0;
 
 	if (family == AF_INET)
@@ -701,16 +706,10 @@ static int address_match(const union sockaddress *sa1, const union sockaddress *
 	return 0;
 }
 
-static int __initiator_match(int fd, char *str)
+static int initiator_address_match(const union sockaddress *from, char *str)
 {
-	union sockaddress from;
-	socklen_t len;
 	char *p, *q;
 	int err = 0;
-
-	len = sizeof(from);
-	if (getpeername(fd, (struct sockaddr *)&from, &len) < 0)
-		return 0;
 
 	while ((p = strsep(&str, ","))) {
 		struct addrinfo hints, *res;
@@ -739,13 +738,18 @@ static int __initiator_match(int fd, char *str)
 		hints.ai_socktype = SOCK_STREAM;
 		hints.ai_flags = AI_NUMERICHOST;
 
-		if (getaddrinfo(p, NULL, &hints, &res) < 0)
+		if (getaddrinfo(p, NULL, &hints, &res) != 0)
 			return 0;
 
+		if (res->ai_family != from->sa.sa_family) {
+			freeaddrinfo(res);
+			continue;
+		}
+
 		if (q)
-			err = netmask_match((union sockaddress *)res->ai_addr, &from, q);
+			err = netmask_match((union sockaddress *)res->ai_addr, from, q);
 		else
-			err = address_match((union sockaddress *)res->ai_addr, &from);
+			err = address_match((union sockaddress *)res->ai_addr, from);
 
 		freeaddrinfo(res);
 
@@ -758,6 +762,8 @@ static int __initiator_match(int fd, char *str)
 
 static int initiator_match(u32 tid, int fd, const char *filename)
 {
+	union sockaddress from = { };
+	socklen_t len = sizeof(from);
 	int err = 0;
 	FILE *fp;
 	char buf[BUFSIZE], *p;
@@ -791,7 +797,8 @@ static int initiator_match(u32 tid, int fd, const char *filename)
 		if (target_find_id_by_name(buf) != tid && strcmp(buf, "ALL"))
 			continue;
 
-		err = __initiator_match(fd, p);
+		if (getpeername(fd, &from.sa, &len) == 0)
+			err = initiator_address_match(&from, p);
 		break;
 	}
 
