@@ -39,6 +39,21 @@ class CompileCommandsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     commands.read_database(self.database, self.root)
 
+    def test_database_validates_record_shapes_and_shell_commands(self):
+        for row in (None, [], {}, dict(self.entry, file=None), dict(self.entry, arguments="cc"),
+                    dict(self.entry, arguments=["cc", 1]), dict(self.entry, arguments=[""]),
+                    dict(self.entry, arguments=[], command=1),
+                    dict(self.entry, arguments=[], command="cc 'unfinished")):
+            with self.subTest(row=row):
+                commands.write_json(self.database, [self.entry, row])
+                with self.assertRaisesRegex(ValueError, "entry 2"):
+                    commands.read_database(self.database, self.root)
+        command = dict(self.entry, command='cc -c "sample.c"')
+        del command["arguments"]
+        commands.write_json(self.database, [command])
+        self.assertEqual(commands.read_database(self.database, self.root)[0]["arguments"],
+                         ["cc", "-c", "sample.c"])
+
     def test_unfinished_record_is_not_a_successful_export(self):
         directory = self.root / "records"
         directory.mkdir()

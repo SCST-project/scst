@@ -13,14 +13,16 @@ import sys
 import uuid
 
 sys.dont_write_bytecode = True
-from analyzer_policy import inline_inventory, integration, load_policy, source_policy
+from analyzer_policy import (CLANG_TOOLS, clang_policy_lines, inline_inventory, integration,
+                             load_policy, source_policy)
 from analyzer_report import LABELS, markdown_block, render
 from lint_common import Interrupted, entrypoint, print_phase, report_lock, report_section, run
 from style.checkpatch import checker_path
 from coccinelle.coccicheck import rules_path
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVERS = {"sparse": "sparse_smatch/smp.py", "smatch": "sparse_smatch/smp.py",
+DRIVERS = {**dict.fromkeys(CLANG_TOOLS, "clang/analyze.py"),
+           "sparse": "sparse_smatch/smp.py", "smatch": "sparse_smatch/smp.py",
            "checkpatch": "style/checkpatch.py", "cppcheck": "cppcheck/cppcheck.py",
            "coccicheck": "coccinelle/coccicheck.py", "scs_lint": "scs_lint/run_scs_lint.sh"}
 
@@ -29,7 +31,8 @@ def driver_command(tool):
     path = str(ROOT / "scripts" / DRIVERS[tool])
     if tool == "scs_lint":
         return [path]
-    return [sys.executable, "-B", path, *([tool] if tool in {"sparse", "smatch"} else [])]
+    args = [tool] if tool in {"sparse", "smatch", *CLANG_TOOLS} else []
+    return [sys.executable, "-B", path, *args]
 
 
 def probe(command):
@@ -54,7 +57,7 @@ def metadata(tool, environment):
         provenance = binary.with_name("checkpatch-source.txt")
     kernel = Path(environment.get("SCST_LINT_KDIR") or environment.get("KDIR") or
                   f"/lib/modules/{environment.get('KVER') or os.uname().release}/build")
-    kbuild = tool in {"sparse", "smatch", "cppcheck"}
+    kbuild = tool in {"sparse", "smatch", "cppcheck", *CLANG_TOOLS}
     support_tools = (("make", "gcc", "ld", "pahole", "python3") if kbuild else
                      ("cpp", "python3") if tool == "coccicheck" else ())
     result = {
@@ -65,8 +68,7 @@ def metadata(tool, environment):
         "kernel_config_sha256": digest(kernel / ".config") if kbuild else None,
         "tool": str(binary), "tool_sha256": digest(binary), "version": version,
         "source_provenance": provenance.read_text() if provenance.exists() else "unavailable",
-        "configuration": build_configuration(environment) if tool in
-                         {"sparse", "smatch", "cppcheck"} else {},
+        "configuration": build_configuration(environment) if kbuild else {},
         "environment_tools": {name: probe([name, "--version"])
                               for name in support_tools},
     }
@@ -123,11 +125,14 @@ def policy_lines(policy):
     lines.append(f"Inline exception declarations: {len(entries)} (not matched diagnostics)")
     lines.extend(f"  {count} [{rule}] ({scope})" for (rule, scope), count in sorted(
         Counter((entry["rule"], entry["scope"]) for entry in entries).items()))
-    for kind in ("source_exceptions", "kernel_exceptions"):
-        for row in configured.get(kind, []):
-            location = row.get("file", row.get("header", ""))
-            lines.append(f"Exception: {location} {row.get('function', '')}: "
-                         f"{row['message']} — {row['reason']}")
+    if policy["policy"] in CLANG_TOOLS:
+        lines.extend(clang_policy_lines(configured))
+    else:
+        for kind in ("source_exceptions", "kernel_exceptions"):
+            for row in configured.get(kind, []):
+                location = row.get("file", row.get("header", ""))
+                lines.append(f"Exception: {location} {row.get('function', '')}: "
+                             f"{row['message']} — {row['reason']}")
     if "disabled_checks" in configured:
         lines.append("Globally disabled Checkpatch categories: " +
                      (", ".join(row["id"] for row in configured["disabled_checks"]) or "none"))

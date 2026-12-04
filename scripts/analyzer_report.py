@@ -9,6 +9,7 @@ from pathlib import Path
 import json
 import re
 
+from analyzer_policy import CLANG_TOOLS
 from lint_common import report_section
 from sparse_smatch.check import DIAGNOSTIC
 
@@ -46,7 +47,8 @@ def build_diagnostics(path, *, failed=False, exclude_lines=()):
         result.extend(["Build failure context:", *lines[-24:]])
     return result
 
-LABELS = {"sparse": "Sparse", "smatch": "Smatch", "cppcheck": "Cppcheck",
+LABELS = {"clang": "Clang Static Analyzer", "clang-tidy": "clang-tidy",
+          "sparse": "Sparse", "smatch": "Smatch", "cppcheck": "Cppcheck",
           "checkpatch": "Checkpatch", "coccicheck": "Coccinelle", "scs_lint": "SCS"}
 SEVERITIES = ("fatal error", "error", "warning", "style", "performance", "portability",
               "check", "information", "finding")
@@ -89,7 +91,7 @@ def render(report, log, *, include_reports=True, status=None, markdown=False):
     part = partial(section, markdown=markdown)
     native_lines = set()
     checked = report.get("checked_files", [])
-    units = tool in {"sparse", "smatch", "cppcheck"}
+    units = tool in {"sparse", "smatch", "cppcheck", *CLANG_TOOLS}
     kind = "translation units (.c)" if units else "source files (.c and .h)"
     coverage.append(f"Checked {kind}: {len(checked)}; "
                     f"including {sum('/kunit/' in path for path in checked)} KUnit "
@@ -182,6 +184,22 @@ def render(report, log, *, include_reports=True, status=None, markdown=False):
                             f"{report.get('remaining', 0)} active.")
         details.extend(f"{count:7} [{rule}]" for rule, count in sorted(
             report.get("exception_counts", {}).items()))
+    elif tool in CLANG_TOOLS:
+        coverage.append(f"Completed compiler commands: {len(report['completed_commands'])}/"
+                        f"{len(report['selected_commands'])}")
+        occurrences = Counter()
+        for item in report["diagnostics"]:
+            if item["exception"]:
+                notices[item["check"], item["exception"]] += 1
+            else:
+                groups["warning", item["check"]] += 1
+                occurrences[(item["file"], item["line"], item["column"],
+                             item["check"], item["message"])] += 1
+        coverage.append(f"Unique active diagnostics: {len(occurrences)} "
+                        f"({sum(occurrences.values())} occurrences)")
+        for (file, line, column, check, message), count in sorted(occurrences.items()):
+            repeats = f" ({count} occurrences)" if count > 1 else ""
+            active.append(f"{file}:{line}:{column}: warning: {message} [{check}]{repeats}")
     elif tool == "scs_lint":
         for item in report.get("diagnostics", []):
             active.append(item["native"])
@@ -239,7 +257,7 @@ def render(report, log, *, include_reports=True, status=None, markdown=False):
             *entries], collapsed=True))
     if tool_notices:
         lines.append(part("Tool notices", tool_notices))
-    if tool in {"sparse", "smatch", "cppcheck"}:
+    if tool in {"sparse", "smatch", "cppcheck"} or (tool in CLANG_TOOLS and report.get("build_log")):
         environment = build_diagnostics(report.get("build_log", log),
                                         failed=outcome == "incomplete", exclude_lines=native_lines)
         if environment:

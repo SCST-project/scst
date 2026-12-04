@@ -66,16 +66,33 @@ def read_database(path, root):
     if not isinstance(entries, list) or not entries:
         raise ValueError(f"Empty or invalid compilation database: {path}")
     result = []
-    for entry in entries:
+    for number, entry in enumerate(entries, 1):
+        where = f"{path}, entry {number}"
+        if not isinstance(entry, dict):
+            raise ValueError(f"Expected a command object in {where}")
+        for key in ("directory", "file"):
+            value = entry.get(key)
+            if not isinstance(value, str) or not value or "\0" in value:
+                raise ValueError(f"Invalid or missing {key} in {where}")
         directory = Path(entry["directory"])
         source = (directory / entry["file"]).resolve()
-        if (not directory.is_absolute() or not source.is_file() or
+        if (not directory.is_absolute() or not directory.is_dir() or not source.is_file() or
                 not source.is_relative_to(root) or source.suffix != ".c" or
                 source.name.endswith(".mod.c")):
-            raise ValueError(f"Invalid compiler input in {path}: {source}")
-        args = entry.get("arguments") or shlex.split(entry.get("command", ""))
+            raise ValueError(f"Invalid compiler input in {where}: {source}")
+        args = entry.get("arguments", [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise ValueError(f"Invalid arguments in {where}: expected a list of strings")
         if not args:
-            raise ValueError(f"Missing compiler command in {path}: {source}")
+            command = entry.get("command")
+            if not isinstance(command, str):
+                raise ValueError(f"Invalid or missing compiler command in {where}")
+            try:
+                args = shlex.split(command)
+            except ValueError as exc:
+                raise ValueError(f"Invalid compiler command in {where}: {exc}") from exc
+        if not args or not args[0] or any("\0" in arg for arg in args):
+            raise ValueError(f"Invalid compiler command in {where}")
         result.append({"directory": str(directory), "file": str(source), "arguments": args})
     return result
 

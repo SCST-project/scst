@@ -237,6 +237,17 @@ class AnalyzerReportTests(unittest.TestCase):
                         self.assertIn('A standalone definition is not checked.', text)
                         self.assertNotIn('Macro context coverage', text)
 
+    def test_clang_header_repetitions_fit_one_summary_entry(self):
+        diagnostic = dict(file="header.h", line=4, column=1, check="example-check",
+                          message="example", exception=None)
+        report = dict(tool="clang-tidy", outcome="findings", exit_code=1, remaining=2,
+                      diagnostics=[diagnostic, diagnostic], selected_commands=["a.c", "b.c"],
+                      completed_commands=["a.c", "b.c"], checked_files=["a.c", "b.c"])
+        text = render(report, "native.log", markdown=True)
+        self.assertIn("Unique active diagnostics: 1 (2 occurrences)", text)
+        self.assertEqual(text.count("header.h:4:1:"), 1)
+        self.assertIn("[example-check] (2 occurrences)", text)
+
     def test_markdown_keeps_diagnostics_literal_and_has_no_workflow_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'native.log'
