@@ -14,6 +14,7 @@ direct callers of a relocated script must use its new directory below.
 | `policy/` | Reviewed shared analyzer input policy; exclusions carry their reasons. |
 | `sparse_smatch/` | Native Kbuild analyzers (`make sparse`, `make smatch`) and CHECK records. |
 | `coccinelle/` | Kernel semantic-patch report rules (`make coccicheck`). |
+| `clang/`, `clang_tidy/` | Compilation database driver and native probes for Clang Static Analyzer and clang-tidy. |
 | `cppcheck/` | Native analysis using captured compiler commands (`make cppcheck`). |
 | `style/` | Whole-file Checkpatch analysis (`make checkpatch`). |
 | `scs_lint/` | SCST code style rules (`make scs_lint`); see [SCS](../doc/scs.md). |
@@ -84,7 +85,7 @@ python3 -B scripts/analyzer_policy.py validate
 ```
 
 The Python commands also accept `--format=json` and a policy name: `common`,
-`sparse`, `smatch`, `coccicheck`, `cppcheck`, `checkpatch` or `scs_lint`.
+`sparse`, `smatch`, `coccicheck`, `cppcheck`, `clang`, `clang-tidy`, `checkpatch` or `scs_lint`.
 Use `make analyzer-policy ANALYZER=smatch` to see the
 effective input scope, source exception declarations and model hashes. A file
 inventory does not establish analysis or build coverage. Declaration counts
@@ -200,7 +201,7 @@ DOCKER_BUILDKIT=1 docker build -f scripts/ci/analyzers.Dockerfile \
     --target sparse -t scst-analyzers:local .
 ```
 
-Select `sparse`, `smatch`, `cppcheck`, `coccicheck` or `analyzer-tests` as the
+Select `sparse`, `smatch`, `cppcheck`, `clang`, `clang-tidy`, `coccicheck` or `analyzer-tests` as the
 target. BuildKit builds only the selected stage and its dependencies.
 Sparse and Smatch follow the current `master` branches of
 [bvanassche/sparse](https://github.com/bvanassche/sparse) and
@@ -248,6 +249,41 @@ Private rule copies retain report counters and record the narrow
 `stream_open.cocci` compatibility adaptation. Native rules remain unchanged. Findings return
 1; incomplete analysis returns 2 (Make maps either failure to 2).
 Full output and per-rule coverage are in `.cache/lint/coccicheck.{log,json}`.
+
+## Clang Static Analyzer and clang-tidy
+
+```sh
+make -j8 clang KDIR=/path/to/kernel/build KUNIT_TEST=y
+make -j8 clang-tidy KDIR=/path/to/kernel/build KUNIT_TEST=y
+```
+
+Both targets use the same fresh compilation database exporter as Cppcheck.
+The driver selects configured, tracked C files in the shared source scope,
+including the userspace programs. It runs each compiler command in its recorded
+directory, including multiple configurations of the same source. For local
+replay with matching headers and generated files, use
+`python3 -B scripts/clang/analyze.py clang --database compile_commands.json`
+or substitute `clang-tidy`. CI always exports a fresh database.
+
+`make clang` runs Clang Static Analyzer with its default C checkers and retains
+a multi-file plist with the diagnostic paths for each translation unit.
+`make clang-tidy` runs the C checks in [clang-tidy.json](policy/clang-tidy.json).
+It retains the diagnostic YAML when findings are emitted and verifies the native
+timing profile even for a clean input. It requires PyYAML to read that export.
+Neither tool applies fixes. The driver preserves the original and replayed
+commands and native streams under `.cache/lint/`.
+
+A reviewed `exceptions` entry matches a repository-relative file, line, check
+and message. Clang's `kernel_exceptions` use the same fields relative to the
+external kernel tree selected by the command's forced Kconfig header.
+For clang-tidy, `kernel_header_checks` marks the listed checks advisory in that
+tree's include directories. `macro_exceptions` requires the exact check and
+message at the start of the named macro invocation in project source. Each
+exception records its reason. Inspect declarations with
+`make analyzer-policy ANALYZER=clang` or `ANALYZER=clang-tidy`.
+Only completed diagnostics can match. Compiler command, frontend and missing
+report failures mark the run incomplete. Headers are analyzed through their
+consumers and can produce findings.
 
 ## Cppcheck
 
@@ -378,13 +414,16 @@ returns 2 (Make maps both to 2). Empty input is a skip.
 The [workflow](../.github/workflows/analyzers.yml) runs on PRs targeting `master`,
 pushes to `master` and manual dispatch. Updating a PR cancels its older run.
 Separate jobs run `make sparse`, `make smatch`,
-`make checkpatch`, `make coccicheck` and `make cppcheck`, including KUnit sources.
+`make checkpatch`, `make coccicheck`, `make cppcheck`, `make clang` and `make clang-tidy`,
+including KUnit sources.
 Each job prepares only its own analyzer and assets:
 
 | Job | Environment and downloaded inputs |
 | --- | --- |
 | Sparse | Build toolchain, prepared kernel RPM, current `bvanassche/sparse` master from GitHub. |
 | Smatch | Build toolchain, prepared kernel RPM, current `error27/smatch` master and its data; no standalone Sparse. |
+| Clang Static Analyzer | Build toolchain, prepared kernel RPM and distribution Clang. |
+| clang-tidy | Build toolchain, prepared kernel RPM, clang-tools-extra and PyYAML. |
 | Cppcheck | Build toolchain, prepared kernel RPM, distribution Cppcheck; no Sparse or Smatch. |
 | Coccinelle | Distribution Coccinelle, the `cpp` preprocessor and rules extracted from the same pinned kernel RPM; no kernel build toolchain or other analyzers. |
 | Checkpatch | Runner Python, Git and Perl; Checkpatch files from current Linux `master` on GitHub. |
@@ -399,7 +438,7 @@ pinned in the repository; the resolved SHA and file hashes record the inputs
 used by that run. Downloads retry transient failures, and an incomplete set
 fails preparation. The fetch log and complete tool snapshot are artifacts.
 
-`Analyzer tests` runs the `common` group. Native Checkpatch, Cppcheck and
+`Analyzer tests` runs the `common` group. Native Checkpatch, Cppcheck, Clang, clang-tidy and
 Coccinelle probes run before analysis in their respective jobs, using the same
 tools and assets as that analysis. These fixtures do not build or execute SCST.
 CI prints active findings, coverage and visible advice; complete inventories
@@ -431,10 +470,9 @@ The fixtures use temporary repositories, files and child processes. They do
 not build SCST, load modules or access live devices.
 
 `analyzer-tests` defaults to `ANALYZER_TEST_GROUP=all`, preserving the complete
-suite selection. The `common`, `checkpatch`, `cppcheck` and `coccicheck` groups
+suite selection. The `common`, `checkpatch`, `cppcheck`, `clang`, `clang-tidy` and `coccicheck` groups
 partition that selection; each requires only its own tools and assets.
-Native groups require Checkpatch and its data, Cppcheck and a C compiler, or
-Coccinelle with `cpp` and kernel rules, respectively. `CHECKPATCH_PATH` and
+Each native group requires the tools in its CI image above. `CHECKPATCH_PATH` and
 `COCCI_RULES_PATH` may supply assets independently of `KDIR`.
 Real Checkpatch, Cppcheck and Coccinelle check small C inputs: valid examples
 must pass, and deliberate bugs must retain their expected diagnostics through
