@@ -7598,14 +7598,9 @@ static struct scst_cmd *__scst_find_cmd_by_tag(struct scst_session *sess, u64 ta
 			 * We should return the latest not
 			 * aborted cmd with this tag.
 			 */
-			if (!res) {
+			if (!res || test_bit(SCST_CMD_ABORTED, &res->cmd_flags) ||
+			    !test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))
 				res = cmd;
-			} else {
-				if (test_bit(SCST_CMD_ABORTED, &res->cmd_flags))
-					res = cmd;
-				else if (!test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))
-					res = cmd;
-			}
 		}
 	}
 
