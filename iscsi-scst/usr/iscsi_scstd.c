@@ -46,6 +46,7 @@
 #include "iscsi_adm.h"
 
 static char *server_addresses[ADDR_MAX];
+static char *listen_address_list;
 uint16_t server_port = ISCSI_LISTEN_PORT;
 
 struct pollfd poll_array[POLL_MAX];
@@ -939,16 +940,18 @@ int main(int argc, char **argv)
 			gid = strtoul(optarg, NULL, 0);
 			break;
 		case 'a': {
-			char *server_address, *token, *saveptr;
+			char *token, *saveptr;
 			int i = 0;
 
-			server_address = strdup(optarg);
-			if (!server_address) {
+			free(listen_address_list);
+			listen_address_list = strdup(optarg);
+			if (!listen_address_list) {
 				perror("strdup failed");
 				exit(-1);
 			}
 
-			token = strtok_r(server_address, " ", &saveptr);
+			memset(server_addresses, 0, sizeof(server_addresses));
+			token = strtok_r(listen_address_list, " ", &saveptr);
 
 			while ((i < ADDR_MAX) && token) {
 				log_debug(0, "Address to listen: %s\n", token);

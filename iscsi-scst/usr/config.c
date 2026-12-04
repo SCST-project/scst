@@ -263,10 +263,10 @@ char *config_sep_string(char **pp)
 	if (!pp || (!*pp))
 		return &blank;
 
-	for (p = *pp; isspace(*p) || (*p == '='); p++)
+	for (p = *pp; (*p != '\0') && (isspace((unsigned char)*p) || *p == '='); p++)
 		;
 
-	for (q = p; (*q != '\0') && !isspace(*q) && (*q != '='); q++)
+	for (q = p; (*q != '\0') && !isspace((unsigned char)*q) && (*q != '='); q++)
 		;
 
 	if (*q != '\0')
