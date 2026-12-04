@@ -25,11 +25,11 @@ class AnalyzerCiTests(unittest.TestCase):
         # Exercise real GNU Make's mapping of recipe failures to status 2.
         # The fixture driver below produces reports without compiling SCST.
         (self.root / "Makefile").write_text(
-            "SHELL := /bin/sh\n.PHONY: sparse smatch coccicheck cppcheck checkpatch\n"
-            "sparse smatch coccicheck cppcheck checkpatch:\n"
+            "SHELL := /bin/sh\n.PHONY: sparse smatch coccicheck cppcheck checkpatch clang clang-tidy\n"
+            "sparse smatch coccicheck cppcheck checkpatch clang clang-tidy:\n"
             f"\t@FIXTURE_TOOL=$@ {shlex.quote(sys.executable)} -B scripts/analyzer_run.py $@\n"
             "\t@exit $(FIXTURE_MAKE_TAIL_EXIT)\n")
-        for name in ("git", "sparse", "smatch", "spatch", "cppcheck", "cpp"):
+        for name in ("git", "sparse", "smatch", "spatch", "cppcheck", "cpp", "clang", "clang-tidy"):
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\nprint('fixture-version')\n")
             path.chmod(0o755)
@@ -61,7 +61,7 @@ root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / 'scripts'))
 from lint_common import report_lock
 tool = os.environ['FIXTURE_TOOL']
-if tool in ('sparse', 'smatch', 'cppcheck'):
+if tool in ('sparse', 'smatch', 'cppcheck', 'clang', 'clang-tidy'):
     assert os.environ['KUNIT_TEST'] == 'y'
     assert os.environ['KUNIT_LABEL'] == 'ALL'
 else:
@@ -80,7 +80,7 @@ if os.environ.get('FIXTURE_NO_REPORT'):
 checked = [p + '/fixture.c' for p in ('scst', 'iscsi-scst',
     'qla2x00t-32gbit/qla2x00-target', 'srpt', 'fcst', 'scst_local')]
 checked += ['scst/src/kunit/fixture.c']
-if tool in ('coccicheck', 'cppcheck', 'checkpatch'):
+if tool in ('coccicheck', 'cppcheck', 'checkpatch', 'clang', 'clang-tidy'):
     checked += ['usr/fileio/fixture.c', 'iscsi-scst/usr/fixture.c']
 if os.environ['FIXTURE_COVERAGE'] != 'full':
     checked = checked[:1]
@@ -97,12 +97,20 @@ report['profiles'] = [dict(profile=profile, complete=True, native_status=0, fail
     translation_units=1, checked_files=checked) for profile in ('kernel', 'userspace')]
 report.update(complete=True, native_status=status, failures=[], selected_files=checked,
     completed_files=[str((root / path).resolve()) for path in checked])
+if tool in ('clang', 'clang-tidy'):
+    report.update(selected_commands=checked + checked[:1], completed_commands=checked + checked[:1],
+                  checked_files=sorted(checked), diagnostics=[])
+    if status == 1:
+        report['diagnostics'].append(dict(file=checked[0], line=1, column=1, message='fixture',
+                                          check='fixture-check', exception=None))
 if os.environ.get('FIXTURE_EXEMPT'):
     report.update(native_status=1, findings=1, ignored=1, remaining=0)
 if os.environ.get('FIXTURE_NATIVE_INCOMPLETE'):
     report['rules'][0]['complete'] = False
     report['profiles'][0]['complete'] = False
     report['complete'] = False
+    if tool in ('clang', 'clang-tidy'):
+        report['completed_commands'].pop()
 if os.environ.get('FIXTURE_MISSING_COMPLETION'):
     report['completed_files'].pop()
 if os.environ.get('FIXTURE_STALE'):
@@ -114,7 +122,7 @@ if os.environ.get('FIXTURE_BAD_RENDER'):
 print('summary fixture')
 sys.exit(status)
 ''')
-        for name in ('style/checkpatch.py', 'cppcheck/cppcheck.py', 'coccinelle/coccicheck.py'):
+        for name in ('style/checkpatch.py', 'cppcheck/cppcheck.py', 'coccinelle/coccicheck.py', 'clang/analyze.py'):
             target = self.root / 'scripts' / name
             # Keep importable helpers for common metadata and policy discovery.
             source = target.read_text().split('if __name__ == "__main__":')[0]
@@ -127,7 +135,7 @@ sys.exit(status)
                               capture_output=True, text=True, timeout=10)
 
     def test_findings_fail_separately_from_incomplete_analysis(self):
-        for tool in ("sparse", "smatch", "coccicheck", "cppcheck", "checkpatch"):
+        for tool in ("sparse", "smatch", "coccicheck", "cppcheck", "checkpatch", "clang", "clang-tidy"):
             for status, outcome, expected in (
                     (0, "clean", 0), (1, "findings", 1), (2, "incomplete", 2),
                     (1, "incomplete", 2), (0, "skipped", 2), (0, "findings", 2)):
@@ -180,7 +188,7 @@ sys.exit(status)
 
     def test_basic_analyzers_cannot_report_incomplete_scans_as_findings(self):
         self.env.update(FIXTURE_STATUS="1", FIXTURE_OUTCOME="findings", FIXTURE_NATIVE_INCOMPLETE="1")
-        for tool in ("coccicheck", "cppcheck", "checkpatch"):
+        for tool in ("coccicheck", "cppcheck", "checkpatch", "clang", "clang-tidy"):
             with self.subTest(tool=tool):
                 result = self.run_ci(tool)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)

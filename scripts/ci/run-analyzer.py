@@ -14,13 +14,13 @@ import uuid
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from analyzer_policy import source_policy  # noqa: E402
+from analyzer_policy import CLANG_TOOLS, source_policy  # noqa: E402
 from analyzer_report import markdown_block  # noqa: E402
 from lint_common import entrypoint, report_lock, run  # noqa: E402
 from style.checkpatch import checker_path  # noqa: E402
 from coccinelle.coccicheck import rules_path  # noqa: E402
 
-TOOLS = {"sparse": "sparse", "smatch": "smatch", "coccicheck": "spatch", "cppcheck": "cppcheck",
+TOOLS = {"clang": "clang", "clang-tidy": "clang-tidy", "sparse": "sparse", "smatch": "smatch", "coccicheck": "spatch", "cppcheck": "cppcheck",
          "checkpatch": "checkpatch.pl"}
 
 
@@ -48,6 +48,14 @@ def complete_native_report(report):
         return (isinstance(rules, list) and bool(rules) and all(
             row.get("complete") is True and row.get("native_status") == 0 and
             not row.get("failures") and row.get("handled") for row in rules))
+    if tool in CLANG_TOOLS:
+        commands = report.get("selected_commands")
+        diagnostics = report.get("diagnostics")
+        return (isinstance(commands, list) and bool(commands) and
+                commands == report.get("completed_commands") and
+                sorted(set(commands)) == report.get("checked_files") and
+                isinstance(diagnostics, list) and not report.get("failures") and
+                sum(not row["exception"] for row in diagnostics) == report.get("remaining"))
     if tool == "cppcheck":
         profiles = report.get("profiles")
         return (report.get("kernel_make_status") == 0 and
@@ -100,7 +108,7 @@ def main():
 def analyze(tool, lock_fd):
     kernel = None
     config = ""
-    if tool in {"sparse", "smatch", "cppcheck"}:
+    if tool in {"sparse", "smatch", "cppcheck", *CLANG_TOOLS}:
         kernel = Path(os.environ.get("SCST_LINT_KDIR") or os.environ.get("KDIR", "")).resolve()
         config_path = kernel / ".config"
         config = config_path.read_text() if config_path.is_file() else ""
