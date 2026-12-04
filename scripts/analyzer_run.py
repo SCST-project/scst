@@ -121,16 +121,18 @@ def policy_lines(policy):
     lines.extend(f"Excluded filename suffix: {row['suffix']}: {row['reason']}"
                  for row in scope["exclude_suffixes"])
     lines.extend(scope["notes"])
-    lines.extend(clang_policy_lines(configured))
     entries = policy["inline_exceptions"]
     lines.append(f"Inline exception declarations: {len(entries)} (not matched diagnostics)")
     lines.extend(f"  {count} [{rule}] ({scope})" for (rule, scope), count in sorted(
         Counter((entry["rule"], entry["scope"]) for entry in entries).items()))
-    for kind in ("source_exceptions", "kernel_exceptions"):
-        for row in configured.get(kind, []):
-            location = row.get("file", row.get("header", ""))
-            lines.append(f"Exception: {location} {row.get('function', '')}: "
-                         f"{row['message']} — {row['reason']}")
+    if policy["policy"] in CLANG_TOOLS:
+        lines.extend(clang_policy_lines(configured))
+    else:
+        for kind in ("source_exceptions", "kernel_exceptions"):
+            for row in configured.get(kind, []):
+                location = row.get("file", row.get("header", ""))
+                lines.append(f"Exception: {location} {row.get('function', '')}: "
+                             f"{row['message']} — {row['reason']}")
     if "disabled_checks" in configured:
         lines.append("Globally disabled Checkpatch categories: " +
                      (", ".join(row["id"] for row in configured["disabled_checks"]) or "none"))
