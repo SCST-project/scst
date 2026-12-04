@@ -116,12 +116,13 @@ out:
  * @name:   DLM lock name. Only required for non-conversion requests.
  * @bast:   AST to be invoked in case this lock blocks another one.
  */
-static int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode,
-			      struct scst_lksb *lksb, int flags,
-			      const char *name, void (*bast)(void *, int))
+SCST_KUNIT_VISIBLE
+int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+		       const char *name, void (*bast)(void *, int))
 {
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_dlm_lock_wait, ls, mode, lksb, flags, name, bast);
 	init_completion(&lksb->completion);
 	res = dlm_lock(ls, mode, &lksb->lksb, flags,
 		       (void *)name, name ? strlen(name) : 0, 0,
@@ -312,8 +313,9 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
  * whole batch before delivery so a transient read failure can be retried
  * without losing an entry or delivering the preceding entries twice.
  */
-static bool scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
-					struct scst_dev_registrant *reg)
+SCST_KUNIT_VISIBLE
+bool scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+				 struct scst_dev_registrant *reg)
 {
 	struct scst_dlm_rem_ua *ua, *next;
 	LIST_HEAD(received);
@@ -1862,8 +1864,8 @@ static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *u
 /*
  * scst_dlm_pr_reg_recv_rem_ua - receive a remotely generated UNIT ATTENTION for this registrant
  *
- * This will read unit attention that was 'published' by another node as a lock.  The resultant
- * return value is NULL for an invalid entry, or an error pointer if the read failed.
+ * Return the UA published in the peer's lock, NULL for an invalid entry,
+ * or an error pointer if the read failed.
  */
 static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *dev,
 							   dlm_lockspace_t *ls,
