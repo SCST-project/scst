@@ -187,13 +187,19 @@ def render(report, log, *, include_reports=True, status=None, markdown=False):
     elif tool in CLANG_TOOLS:
         coverage.append(f"Completed compiler commands: {len(report['completed_commands'])}/"
                         f"{len(report['selected_commands'])}")
+        occurrences = Counter()
         for item in report["diagnostics"]:
             if item["exception"]:
                 notices[item["check"], item["exception"]] += 1
             else:
                 groups["warning", item["check"]] += 1
-                active.append(f"{item['file']}:{item['line']}:{item['column']}: "
-                              f"warning: {item['message']} [{item['check']}]")
+                occurrences[(item["file"], item["line"], item["column"],
+                             item["check"], item["message"])] += 1
+        coverage.append(f"Unique active diagnostics: {len(occurrences)} "
+                        f"({sum(occurrences.values())} occurrences)")
+        for (file, line, column, check, message), count in sorted(occurrences.items()):
+            repeats = f" ({count} occurrences)" if count > 1 else ""
+            active.append(f"{file}:{line}:{column}: warning: {message} [{check}]{repeats}")
     elif tool == "scs_lint":
         for item in report.get("diagnostics", []):
             active.append(item["native"])

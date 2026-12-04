@@ -196,7 +196,13 @@ def analyze(tool, lock_fd):
             if (isinstance(frontend, dict) and detail.is_file() and
                     frontend.get("run_id") == identity and frontend.get("status") == status and
                     (status in (0, 1) or frontend.get("state") == "incomplete")):
-                stream.write(detail.read_text())
+                # GitHub rejects the whole step summary above 1 MiB. Keep
+                # the full Markdown artifact when diagnostics exceed the budget.
+                if tool in CLANG_TOOLS and detail.stat().st_size > 900_000:
+                    stream.write(f"Full diagnostic summary: `{tool}.summary.md` "
+                                 f"in the `{tool}-evidence` artifact.\n\n")
+                else:
+                    stream.write(detail.read_text())
             stream.write(markdown_block(summary))
     return status
 
