@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "checks": [
+    "bugprone-branch-clone",
+    "bugprone-infinite-loop",
+    "bugprone-misplaced-widening-cast",
+    "bugprone-sizeof-expression",
+    "bugprone-suspicious-memset-usage",
+    "linuxkernel-must-check-errs"
+  ],
+  "notes": [
+    "Checks run on configured C translation units and their included headers. Clang Static Analyzer has its own target.",
+    "Reviewed exceptions match the exact repository file, line, check and message."
+  ],
+  "exceptions": []
+}

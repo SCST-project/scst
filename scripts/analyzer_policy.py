@@ -26,9 +26,14 @@ KBUILD_SCHEMA = {
     "kernel_exceptions": [{"header": str, "message": str, "reason": str}],
 }
 BASIC_SCHEMA = {"version": int, "notes": [str]}
-POLICIES = ("common", "sparse", "smatch", "coccicheck", "cppcheck", "checkpatch", "scs_lint")
-BASIC_POLICIES = ("coccicheck", "cppcheck", "checkpatch", "scs_lint")
+CLANG_TOOLS = ("clang", "clang-tidy")
+CLANG_SCHEMA = {**BASIC_SCHEMA, "exceptions": [
+    {"file": str, "line": int, "check": str, "message": str, "reason": str}]}
+BASIC_POLICIES = ("coccicheck", "cppcheck", "checkpatch", "scs_lint", *CLANG_TOOLS)
+POLICIES = ("common", "sparse", "smatch", *BASIC_POLICIES)
 ANALYZER_SCHEMAS = {
+    "clang": CLANG_SCHEMA,
+    "clang-tidy": {**CLANG_SCHEMA, "checks": [str]},
     "checkpatch": {**BASIC_SCHEMA, "strict": bool, "max_line_length": int,
                    "disabled_checks": [{"id": str, "reason": str}],
                    "version_comparisons": {
@@ -95,6 +100,17 @@ def read_policy(path: Path, name="common") -> dict:
     if policy["version"] != 1:
         raise ValueError(f"{path}: unsupported policy version")
     if name in BASIC_POLICIES:
+        if name in CLANG_TOOLS:
+            for rule in policy["exceptions"]:
+                relative_path(rule["file"], str(path))
+                if rule["line"] < 1 or not re.fullmatch(r"[a-zA-Z][\w.-]+", rule["check"]):
+                    raise ValueError(f"{path}: expected an exact check and positive line")
+        if name == "clang-tidy":
+            checks = policy["checks"]
+            if (not checks or len(checks) != len(set(checks)) or
+                    any(not re.fullmatch(r"[a-z][a-z0-9-]+", check) or
+                        check.startswith(("clang-analyzer-", "clang-diagnostic-")) for check in checks)):
+                raise ValueError(f"{path}: expected unique clang-tidy check names")
         if name == "checkpatch":
             ids = [entry["id"] for entry in policy["disabled_checks"]]
             if len(ids) != len(set(ids)) or any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", x) for x in ids):
@@ -223,6 +239,13 @@ def integration(root, name):
             for item in MODELS.get(name, ())]
 
 
+def clang_policy_lines(policy):
+    lines = ["Enabled clang-tidy checks: " + ", ".join(policy["checks"])] if "checks" in policy else []
+    lines.extend(f"Exception: {row['file']}:{row['line']} [{row['check']}] "
+                 f"{row['message']} — {row['reason']}" for row in policy.get("exceptions", []))
+    return lines
+
+
 def text_report(result: dict, action: str) -> str:
     lines = [f"Policy: {result['policy']} ({result['policy_file']})"]
     if action == "validate":
@@ -256,6 +279,7 @@ def text_report(result: dict, action: str) -> str:
         for model in result.get("models", []):
             lines.append(f"Model {model['path']} ({model['sha256']}): {model['reason']}")
         configured = result["configured_policy"]
+        lines.extend(clang_policy_lines(configured))
         if result["policy"] == "checkpatch":
             lines.append("Globally disabled Checkpatch IDs: " +
                          (", ".join(x["id"] for x in configured["disabled_checks"]) or "none"))
