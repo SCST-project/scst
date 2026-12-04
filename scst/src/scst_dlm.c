@@ -308,6 +308,36 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 }
 
 /*
+ * The sender retains all UA locks until it sees an empty queue. Stage the
+ * whole batch before delivery so a transient read failure can be retried
+ * without losing an entry or delivering the preceding entries twice.
+ */
+static bool scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+					struct scst_dev_registrant *reg)
+{
+	struct scst_dlm_rem_ua *ua, *next;
+	LIST_HEAD(received);
+	int i;
+
+	for (i = 0; i < reg->next_rem_ua_idx; i++) {
+		ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, i);
+		if (IS_ERR(ua))
+			break;
+		if (ua)
+			list_add_tail(&ua->rem_ua_list_entry, &received);
+	}
+
+	list_for_each_entry_safe(ua, next, &received, rem_ua_list_entry) {
+		if (i == reg->next_rem_ua_idx && reg->tgt_dev)
+			scst_pr_send_ua_reg(dev, reg, ua->key, ua->asc, ua->ascq);
+		list_del(&ua->rem_ua_list_entry);
+		scst_dlm_free_rem_ua(ua);
+	}
+
+	return i == reg->next_rem_ua_idx;
+}
+
+/*
  * Update local PR and registrant information from the content of the DLM LVB's.
  * Caller must hold PR_DATA_LOCK in PW mode.
  *
@@ -429,20 +459,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 
 		/* Does the registrant have UAs that need to be delivered here? */
 		if (unlikely(reg->registered_by_nodeid == pr_dlm->local_nodeid &&
-			     reg->next_rem_ua_idx)) {
-			int j;
-
-			for (j = 0; j < reg->next_rem_ua_idx; j++) {
-				struct scst_dlm_rem_ua *ua;
-
-				ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, j);
-				if (ua) {
-					if (reg->tgt_dev)
-						scst_pr_send_ua_reg(dev, reg, ua->key,
-								    ua->asc, ua->ascq);
-					scst_dlm_free_rem_ua(ua);
-				}
-			}
+			     reg->next_rem_ua_idx) && scst_dlm_receive_remote_uas(dev, ls, reg)) {
 			/* Reset the incoming queue and tell other nodes to re-read */
 			reg->next_rem_ua_idx = 0;
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
@@ -1846,7 +1863,7 @@ static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *u
  * scst_dlm_pr_reg_recv_rem_ua - receive a remotely generated UNIT ATTENTION for this registrant
  *
  * This will read unit attention that was 'published' by another node as a lock.  The resultant
- * struct scst_dlm_rem_ua will NOT be inserted into a list on this node.
+ * return value is NULL for an invalid entry, or an error pointer if the read failed.
  */
 static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *dev,
 							   dlm_lockspace_t *ls,
@@ -1860,7 +1877,7 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 
 	ua = scst_dlm_alloc_rem_ua();
 	if (!ua)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
 	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx, index);
@@ -1868,17 +1885,14 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 				 DLM_LKF_VALBLK, reg_ua_name, NULL);
 	if (res < 0) {
-		res = -EFAULT;
-		PRINT_ERROR("locking %s.%s failed", dev->virt_name,
-			    reg_ua_name);
-		goto cancel;
+		PRINT_ERROR("locking %s.%s failed: %d", dev->virt_name, reg_ua_name, res);
+		scst_dlm_free_rem_ua(ua);
+		return ERR_PTR(res);
 	} else if (ua->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
-		res = -EINVAL;
 		PRINT_WARNING("%s.%s has an invalid lock value block",
 			      dev->virt_name, reg_ua_name);
 		goto unlock_cancel;
 	} else if (ua_lvb->version != 1) {
-		res = -EPROTONOSUPPORT;
 		PRINT_ERROR("%s.%s.version = %d instead of 1",
 			    dev->virt_name, reg_ua_name,
 			    ua_lvb->version);
@@ -1900,7 +1914,6 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 unlock_cancel:
 	scst_dlm_rm_rem_ua_ls(ls, ua);
 
-cancel:
 	scst_dlm_free_rem_ua(ua);
 	return NULL;
 }
