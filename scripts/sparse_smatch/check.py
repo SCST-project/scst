@@ -12,6 +12,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+from lint_common import forced_kernel_root  # noqa: E402
 from lint_scope import in_scope  # noqa: E402
 from analyzer_policy import load_policy  # noqa: E402
 from sparse_smatch.records import write_record
@@ -28,18 +29,12 @@ KERNEL_WARNING = re.compile(rb"(?P<file>.+):\d+:\d+: warning: (?P<message>[^\r\n
 
 def kernel_header(arguments, relative):
     """Resolve one external header from Kbuild's forced kernel config include."""
-    headers = set()
-    for option, value in zip(arguments, arguments[1:]):
-        if option != "-include":
-            continue
-        config = Path(value).resolve()
-        if config.parts[-3:] != ("include", "linux", "kconfig.h") or not config.is_file():
-            continue
-        header = (config.parents[2] / relative).resolve()
-        if not header.is_relative_to(ROOT) and header.is_file():
-            headers.add(header)
-    # Ambiguous or missing context must not broaden an exception.
-    return next(iter(headers)) if len(headers) == 1 else None
+    root = forced_kernel_root(arguments, Path.cwd(), ROOT)
+    if root:
+        header = (root / relative).resolve()
+        if header.is_relative_to(root) and not header.is_relative_to(ROOT) and header.is_file():
+            return header
+    return None
 
 
 def ignored_warning(tool, line, headers):

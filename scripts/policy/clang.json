@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "notes": [
+    "Clang Static Analyzer runs its native default C checkers on each configured translation unit. Native path reports are retained.",
+    "Reviewed exceptions match the exact repository file, line, check and message."
+  ],
+  "exceptions": [],
+  "kernel_exceptions": []
+}

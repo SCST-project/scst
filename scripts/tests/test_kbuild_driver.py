@@ -15,7 +15,7 @@ class KbuildDriverTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="scst analyzer ")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "checkout"
         shutil.copytree(ROOT / "scripts", self.root / "scripts",
                         ignore=shutil.ignore_patterns("__pycache__"))
         subprocess.run(["git", "init", "-q", "--template=", str(self.root)], check=True)
@@ -293,9 +293,7 @@ print('1')
         return config, header
 
     def test_fc_exception_matches_only_the_configured_external_header(self):
-        tmp = tempfile.TemporaryDirectory(prefix="scst kernel headers ")
-        self.addCleanup(tmp.cleanup)
-        config, header = self.kernel_headers(Path(tmp.name))
+        config, header = self.kernel_headers(self.root.parent)
         self.env["TEST_KERNEL_CONFIG"] = str(config)
         warning = f"{header}:1152:37: warning: array of flexible structures"
         shutil.copy2(self.bin / "sparse", self.bin / "smatch")
@@ -322,7 +320,7 @@ print('1')
 
         self.env.pop("TEST_KERNEL_CONFIG")
         self.assertEqual(self.analyze().returncode, 1)
-        other_config, _ = self.kernel_headers(Path(tmp.name) / "other kernel")
+        other_config, _ = self.kernel_headers(self.root.parent / "other kernel")
         self.env["TEST_KERNEL_CONFIG"] = str(other_config)
         self.assertEqual(self.analyze().returncode, 1)
 
