@@ -952,6 +952,10 @@ int main(int argc, char **argv)
 
 			memset(server_addresses, 0, sizeof(server_addresses));
 			token = strtok_r(listen_address_list, " ", &saveptr);
+			if (!token) {
+				fprintf(stderr, "Empty listen address list\n");
+				exit(EXIT_FAILURE);
+			}
 
 			while ((i < ADDR_MAX) && token) {
 				log_debug(0, "Address to listen: %s\n", token);
