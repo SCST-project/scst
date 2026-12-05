@@ -1370,7 +1370,8 @@ static int __scst_process_luns_mgmt_store(char *buffer, struct scst_tgt *tgt, st
 		goto out;
 
 	/* Check if tgt and acg not already freed while we were coming here */
-	if (scst_check_tgt_acg_ptrs(tgt, acg) != 0)
+	res = scst_check_tgt_acg_ptrs(tgt, acg);
+	if (res != 0)
 		goto out_unlock;
 
 	if (action != SCST_LUN_ACTION_CLEAR && action != SCST_LUN_ACTION_DEL) {
@@ -1699,7 +1700,8 @@ static int __scst_acg_process_io_grouping_type_store(struct scst_tgt *tgt, struc
 		goto out_resume;
 
 	/* Check if tgt and acg not already freed while we were coming here */
-	if (scst_check_tgt_acg_ptrs(tgt, acg) != 0)
+	res = scst_check_tgt_acg_ptrs(tgt, acg);
+	if (res != 0)
 		goto out_unlock;
 
 	acg->acg_io_grouping_type = io_grouping_type;
@@ -1965,7 +1967,8 @@ static int __scst_acg_process_cpu_mask_store(struct scst_tgt *tgt, struct scst_a
 		goto out;
 
 	/* Check if tgt and acg not already freed while we were coming here */
-	if (scst_check_tgt_acg_ptrs(tgt, acg) != 0)
+	res = scst_check_tgt_acg_ptrs(tgt, acg);
+	if (res != 0)
 		goto out_unlock;
 
 	cpumask_copy(&acg->acg_cpu_mask, cpu_mask);
@@ -2146,7 +2149,8 @@ static int scst_process_ini_group_mgmt_store(char *buffer, struct scst_tgt *tgt)
 		goto out_resume;
 
 	/* Check if our pointer is still alive */
-	if (scst_check_tgt_acg_ptrs(tgt, NULL) != 0)
+	res = scst_check_tgt_acg_ptrs(tgt, NULL);
+	if (res != 0)
 		goto out_unlock;
 
 	p = scst_get_next_lexem(&pp);
@@ -2279,13 +2283,14 @@ static int scst_process_tgt_enable_store(struct scst_tgt *tgt, bool enable)
 
 	res = scst_tgt_sysfs_work_begin(tgt);
 	if (res != 0) {
-		PRINT_WARNING("Ignoring stale %s of target %s: unregistration in progress",
-			      enable ? "enable" : "disable", tgt->tgt_name);
 		/*
 		 * Unregistration disables the target anyway, so a concurrent
 		 * disable has effectively succeeded; refuse only an enable.
 		 */
-		if (!enable)
+		if (enable)
+			PRINT_WARNING("Ignoring stale enable of target %s: unregistration in progress",
+				      tgt->tgt_name);
+		else
 			res = 0;
 		goto out_put;
 	}
@@ -5460,7 +5465,8 @@ static int scst_process_acg_ini_mgmt_store(char *buffer, struct scst_tgt *tgt,
 		goto out_resume;
 
 	/* Check if tgt and acg not already freed while we were coming here */
-	if (scst_check_tgt_acg_ptrs(tgt, acg) != 0)
+	res = scst_check_tgt_acg_ptrs(tgt, acg);
+	if (res != 0)
 		goto out_unlock;
 
 	switch (action) {
