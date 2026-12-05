@@ -11,7 +11,7 @@ env:
 jobs:
   coverity:
     if: github.repository == 'SCST-project/scst'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout Project
         uses: actions/checkout@main
@@ -25,22 +25,16 @@ jobs:
 
           echo "version=$version" >> $GITHUB_OUTPUT
 
-      - name: Get Linux 6.8 generic headers
+      - name: Install generic kernel headers
         run: |
-          headers="$RUNNER_TEMP/coverity-headers"
-          mkdir "$headers"
-          docker run --rm -v "$headers:/usr/src" ubuntu:24.04 sh -ec '
-            apt-get update
-            apt-get install -y --no-install-recommends linux-headers-generic
-          '
-          kdir=$(realpath "$headers"/linux-headers-6.8.*-generic)
-          grep -Ex 'CONFIG_LIBFC=(m|y)' "$kdir/.config"
-          echo "KDIR=$kdir" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-headers-generic
+          headers=$(dpkg-query -W -f='${Depends}' linux-headers-generic)
+          grep -Ex 'CONFIG_LIBFC=(m|y)' "/usr/src/$headers/.config"
+          echo "KDIR=/usr/src/$headers" >> "$GITHUB_ENV"
 
       - name: Run Coverity Build
         uses: vapier/coverity-scan-action@main
-        env:
-          CC: gcc-13
         with:
           # Project name in Coverity Scan.
           #
