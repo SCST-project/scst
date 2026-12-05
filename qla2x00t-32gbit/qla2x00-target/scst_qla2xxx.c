@@ -2293,9 +2293,21 @@ static int sqa_enable_tgt(struct scst_tgt *scst_tgt, bool enable)
 		   vha->port_name[6], vha->port_name[7]);
 
 	if (enable) {
-		int rc = qlt_lport_register(sqa_tgt, wwn_to_u64(vha->port_name),
-					    0, 0, sqa_lport_callback);
+		int rc;
 
+		/*
+		 * qlt_lport_register() skips initiator-only ports and
+		 * qlt_enable_vha() does nothing for them, so report success
+		 * as before instead of a misleading registration error.
+		 */
+		if (vha->qlini_mode == QLA2XXX_INI_MODE_ENABLED) {
+			PRINT_INFO("sqatgt(%ld/%d): Initiator mode enabled (qlini_mode), not enabling target",
+				   vha->host_no, vha->vp_idx);
+			return 0;
+		}
+
+		rc = qlt_lport_register(sqa_tgt, wwn_to_u64(vha->port_name),
+					0, 0, sqa_lport_callback);
 		if (rc != 0) {
 			PRINT_ERROR("sqatgt(%ld/%d): Unable to register lport for target pwwn=%8phC rc=%d",
 				    vha->host_no, vha->vp_idx, vha->port_name, rc);
