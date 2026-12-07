@@ -27,6 +27,7 @@ list_source_files() {
 	  -e '/\.o\.cmd$/d'				\
 	  -e '/\.ko$/d'					\
 	  -e '/\.ko\.cmd$/d'				\
+	  -e '/\(^\|\/\)go\.mod$/b'			\
 	  -e '/\.mod$/d'				\
 	  -e '/\.mod\.c$/d'				\
 	  -e '/\.mod\.cmd$/d'				\
