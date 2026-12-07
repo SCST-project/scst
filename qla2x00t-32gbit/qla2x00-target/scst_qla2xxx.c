@@ -346,7 +346,7 @@ static const int qla_tgt_supported_dif_block_size[] = {
 static inline void qla_tgt_set_cmd_prot_op(struct qla_tgt_cmd *cmd,
 					   u8 xmit_rsp)
 {
-	struct scst_cmd *scst_cmd = cmd->scst_cmd;
+	const struct scst_cmd *scst_cmd = cmd->scst_cmd;
 	int dir = scst_cmd_get_data_direction(scst_cmd);
 	int action = scst_get_dif_action(scst_get_tgt_dif_actions(scst_cmd->cmd_dif_actions));
 
