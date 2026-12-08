@@ -1466,12 +1466,22 @@ static int __scst_process_luns_mgmt_store(char *buffer, struct scst_tgt *tgt, st
 		}
 		PRINT_INFO("Removed all devices from group %s",
 			   acg->acg_name);
-		list_for_each_entry_safe(acg_dev, acg_dev_tmp,
-					 &acg->acg_dev_list,
-					 acg_dev_list_entry) {
+		/*
+		 * scst_acg_del_lun() drops scst_mutex, so the remaining LUNs
+		 * can be unlinked meanwhile; restart from the list head every
+		 * iteration, as scst_dev_del_all_luns() does. The ACG itself
+		 * can go away too, so recheck it after every deletion.
+		 */
+		while (!list_empty(&acg->acg_dev_list)) {
+			acg_dev = list_first_entry(&acg->acg_dev_list,
+						   struct scst_acg_dev,
+						   acg_dev_list_entry);
 			res = scst_acg_del_lun(acg, acg_dev->lun,
-					       list_is_last(&acg_dev->acg_dev_list_entry,
-							    &acg->acg_dev_list));
+					       list_is_singular(&acg->acg_dev_list));
+			if (res != 0)
+				goto out_unlock;
+
+			res = scst_check_tgt_acg_ptrs(tgt, acg);
 			if (res != 0)
 				goto out_unlock;
 		}
