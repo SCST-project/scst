@@ -3178,9 +3178,7 @@ out_nomem:
 	res = -ENOMEM;
 
 out_err:
-	mutex_unlock(&scst_mutex);
-	scst_tgt_sysfs_del(tgt);
-	mutex_lock(&scst_mutex);
+	scst_tgt_sysfs_abort(tgt);
 	goto out;
 }
 
