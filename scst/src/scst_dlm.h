@@ -95,6 +95,7 @@ struct scst_pr_dlm_data {
 	struct work_struct copy_to_dlm_work;
 	struct work_struct lvb_upd_work;
 	struct work_struct reread_lvb_work;
+	struct delayed_work retry_ua_work;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and
