@@ -467,6 +467,7 @@ int scst_tgt_sysfs_create(struct scst_tgt *tgt);
 void scst_tgt_sysfs_prepare_put(struct scst_tgt *tgt);
 void scst_tgt_sysfs_del(struct scst_tgt *tgt);
 void scst_tgt_sysfs_abort(struct scst_tgt *tgt);
+void scst_dec_sysfs_works_count(int *pcount);
 int scst_sess_sysfs_create(struct scst_session *sess);
 void scst_sess_sysfs_del(struct scst_session *sess);
 int scst_recreate_sess_luns_link(struct scst_session *sess);
