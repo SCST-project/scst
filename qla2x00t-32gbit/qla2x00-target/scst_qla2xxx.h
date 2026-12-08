@@ -6,6 +6,7 @@
 #define SCST_QLA2XXX_H
 
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/version.h>
 
 struct scst_tgt;
@@ -42,6 +43,28 @@ struct sqa_scst_tgt {
 	struct list_head list;
 	struct scst_tgt *scst_tgt;
 	struct qla_tgt *qla_tgt;
+	/*
+	 * Serializes enable/disable against each other and against the
+	 * stop paths in this driver; stop_requests is changed under it.
+	 */
+	struct mutex enable_mutex;
+	/*
+	 * Number of pending stops; enables are refused while nonzero. Each
+	 * stop path removes only its own request, and only if it fails.
+	 */
+	unsigned int stop_requests;
+	/*
+	 * Copies of the port name and of whether this is an NPIV port, so a
+	 * lookup by WWN need not follow qla_tgt, which qlt_release() frees on
+	 * physical port removal while the sqa_tgt stays on sqa_tgt_glist.
+	 */
+	u64 wwpn;
+	bool npiv;
+	/*
+	 * Unique per sqa_tgt, assigned under sqa_mutex. Starts at 1 and is
+	 * 64-bit, so it doesn't wrap back to 0 in practice.
+	 */
+	u64 id;
 	void *tgt_cmd_map;
 #if QLT_USE_PERCPU_IDA
 	struct percpu_ida tgt_tag_pool;

@@ -299,6 +299,7 @@ void sqa_free_tgt(struct sqa_scst_tgt *sqa_tgt)
 {
 	sqa_destroy_tag_pool(sqa_tgt);
 	sqa_free_cmd_map(sqa_tgt->tgt_cmd_map);
+	mutex_destroy(&sqa_tgt->enable_mutex);
 	kfree(sqa_tgt);
 }
 
@@ -313,6 +314,8 @@ struct sqa_scst_tgt *sqa_alloc_tgt(struct scst_tgt_template *tmplate,
 	sqa_tgt = kzalloc_obj(*sqa_tgt);
 	if (!sqa_tgt)
 		return ERR_PTR(res);
+
+	mutex_init(&sqa_tgt->enable_mutex);
 
 	sqa_tgt->tgt_cmd_map = sqa_alloc_cmd_map(tag_num, tag_size);
 	if (!sqa_tgt->tgt_cmd_map)
@@ -332,6 +335,7 @@ struct sqa_scst_tgt *sqa_alloc_tgt(struct scst_tgt_template *tmplate,
 free_map:
 	sqa_free_cmd_map(sqa_tgt->tgt_cmd_map);
 free_tgt:
+	mutex_destroy(&sqa_tgt->enable_mutex);
 	kfree(sqa_tgt);
 	return ERR_PTR(res);
 }
@@ -524,6 +528,8 @@ static void sqa_qla2xxx_put_cmd_ref(struct qla_tgt_cmd *cmd)
 }
 
 static DEFINE_MUTEX(sqa_mutex);
+/* Protected by sqa_mutex. */
+static u64 sqa_tgt_last_id;
 
 /* Stub function for unimplemented functionality. */
 static inline int scst_cmd_get_ppl_offset(const struct scst_cmd *scst_cmd)
@@ -1189,13 +1195,19 @@ abort:
 	 *
 	 * The substitute used will be to gracefully shutdown the
 	 * target with subsequent restart.
+	 *
+	 * The restart calls qlt_enable_vha() directly, so serialize it
+	 * against sqa_enable_tgt() and the stop paths like an enable.
 	 */
-	if (qla_tgt_mode_enabled(tgt->vha) ||
-	    qla_dual_mode_enabled(tgt->vha)) {
+	mutex_lock(&sqa_tgt->enable_mutex);
+	if (!sqa_tgt->stop_requests &&
+	    (qla_tgt_mode_enabled(tgt->vha) ||
+	     qla_dual_mode_enabled(tgt->vha))) {
 		qlt_stop_phase1(tgt);
 		qlt_stop_phase2(tgt);
 		qlt_enable_vha(tgt->vha);
 	}
+	mutex_unlock(&sqa_tgt->enable_mutex);
 
 out_success:
 	res = size;
@@ -1486,6 +1498,9 @@ static int sqa_init_scst_tgt(struct scsi_qla_host *vha)
 #endif
 	INIT_LIST_HEAD(&sqa_tgt->list);
 	sqa_tgt->qla_tgt = vha->vha_tgt.qla_tgt;
+	sqa_tgt->wwpn = wwn_to_u64(vha->port_name);
+	sqa_tgt->npiv = vha->vp_idx != 0;
+	sqa_tgt->id = ++sqa_tgt_last_id;
 
 	scst_tgt_set_tgt_priv(scst_tgt, sqa_tgt);
 	scst_tgt_set_sg_tablesize(scst_tgt,
@@ -2267,22 +2282,40 @@ static int sqa_enable_tgt(struct scst_tgt *scst_tgt, bool enable)
 	struct qla_tgt *tgt;
 	struct scsi_qla_host *vha;
 
+	int res = 0;
+
 	TRACE_ENTRY();
 
 	sqa_tgt = scst_tgt_get_tgt_priv(scst_tgt);
 	tgt = sqa_tgt->qla_tgt;
 	vha = tgt->vha;
+
+	/*
+	 * qlt_lport_register() checks tgt_stop before qlt_enable_vha() turns
+	 * target mode on, and qlt_stop_phase1() only disables target mode if
+	 * it is already on. Without this mutex a stop can slip in between
+	 * and leave target mode on with the target stopped.
+	 */
+	mutex_lock(&sqa_tgt->enable_mutex);
+	if (enable && sqa_tgt->stop_requests) {
+		PRINT_INFO("sqatgt(%ld/%d): Target is being removed, not enabling.",
+			   vha->host_no, vha->vp_idx);
+		res = -ENODEV;
+		goto out_unlock;
+	}
 	if (enable && (qla_tgt_mode_enabled(tgt->vha) ||
 		       qla_dual_mode_enabled(tgt->vha))) {
 		PRINT_INFO("sqatgt(%ld/%d): Target already enabled.",
 			   vha->host_no, vha->vp_idx);
-		return -EINVAL;
+		res = -EINVAL;
+		goto out_unlock;
 	}
 	if (!enable && (!qla_tgt_mode_enabled(vha) &&
 			!qla_dual_mode_enabled(vha))) {
 		PRINT_INFO("sqatgt(%ld/%d): Target already disabled.",
 			   vha->host_no, vha->vp_idx);
-		return -EINVAL;
+		res = -EINVAL;
+		goto out_unlock;
 	}
 
 	PRINT_INFO("sqatgt(%ld/%d): %s target pwwn=%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x",
@@ -2303,7 +2336,7 @@ static int sqa_enable_tgt(struct scst_tgt *scst_tgt, bool enable)
 		if (vha->qlini_mode == QLA2XXX_INI_MODE_ENABLED) {
 			PRINT_INFO("sqatgt(%ld/%d): Initiator mode enabled (qlini_mode), not enabling target",
 				   vha->host_no, vha->vp_idx);
-			return 0;
+			goto out_unlock;
 		}
 
 		rc = qlt_lport_register(sqa_tgt, wwn_to_u64(vha->port_name),
@@ -2311,7 +2344,8 @@ static int sqa_enable_tgt(struct scst_tgt *scst_tgt, bool enable)
 		if (rc != 0) {
 			PRINT_ERROR("sqatgt(%ld/%d): Unable to register lport for target pwwn=%8phC rc=%d",
 				    vha->host_no, vha->vp_idx, vha->port_name, rc);
-			return rc;
+			res = rc;
+			goto out_unlock;
 		}
 		qlt_enable_vha(vha);
 	} else {
@@ -2321,8 +2355,68 @@ static int sqa_enable_tgt(struct scst_tgt *scst_tgt, bool enable)
 			qlt_stop_phase2(tgt);
 	}
 
-	TRACE_EXIT();
-	return 0;
+out_unlock:
+	mutex_unlock(&sqa_tgt->enable_mutex);
+	TRACE_EXIT_RES(res);
+	return res;
+}
+
+/*
+ * Refuse further enables and wait for a running one to finish, so that a
+ * subsequent qlt_stop_phase1() sees target mode on and disables it.
+ */
+static void sqa_tgt_request_stop(struct sqa_scst_tgt *sqa_tgt)
+{
+	mutex_lock(&sqa_tgt->enable_mutex);
+	sqa_tgt->stop_requests++;
+	mutex_unlock(&sqa_tgt->enable_mutex);
+}
+
+/*
+ * Add a stop request to the NPIV target with this WWPN. Only NPIV ports can be
+ * deleted through del_target, so a physical port's WWPN matches nothing.
+ * Returns the id of the target, for sqa_vtgt_cancel_stop(), or 0 if there was
+ * no match. The sqa_tgt can be released concurrently, so look it up and update
+ * it under sqa_mutex. Nothing done under enable_mutex takes sqa_mutex.
+ */
+static u64 sqa_vtgt_request_stop(u64 port_name)
+{
+	struct sqa_scst_tgt *sqa_tgt;
+	u64 id = 0;
+
+	mutex_lock(&sqa_mutex);
+	list_for_each_entry(sqa_tgt, &sqa_tgt_glist, list) {
+		if (sqa_tgt->npiv && sqa_tgt->wwpn == port_name) {
+			sqa_tgt_request_stop(sqa_tgt);
+			id = sqa_tgt->id;
+			break;
+		}
+	}
+	mutex_unlock(&sqa_mutex);
+
+	return id;
+}
+
+/*
+ * Remove a request added by sqa_vtgt_request_stop(). Matching by id rather
+ * than WWPN keeps it from touching a target recreated with the same WWPN.
+ */
+static void sqa_vtgt_cancel_stop(u64 id)
+{
+	struct sqa_scst_tgt *sqa_tgt;
+
+	mutex_lock(&sqa_mutex);
+	list_for_each_entry(sqa_tgt, &sqa_tgt_glist, list) {
+		if (sqa_tgt->id == id) {
+			mutex_lock(&sqa_tgt->enable_mutex);
+			WARN_ON_ONCE(sqa_tgt->stop_requests == 0);
+			if (sqa_tgt->stop_requests)
+				sqa_tgt->stop_requests--;
+			mutex_unlock(&sqa_tgt->enable_mutex);
+			break;
+		}
+	}
+	mutex_unlock(&sqa_mutex);
 }
 
 /*
@@ -2444,6 +2538,7 @@ static ssize_t sqa_del_vtarget(const char *target_name)
 {
 	int res;
 	u64 port_name;
+	u64 stop_id;
 
 	TRACE_ENTRY();
 
@@ -2454,7 +2549,10 @@ static ssize_t sqa_del_vtarget(const char *target_name)
 		goto out;
 	}
 
+	stop_id = sqa_vtgt_request_stop(port_name);
 	res = qlt_del_vtarget(port_name);
+	if (res && stop_id)
+		sqa_vtgt_cancel_stop(stop_id);
 out:
 	TRACE_EXIT_RES(res);
 	return res;
@@ -2504,6 +2602,7 @@ static void __exit sqa_exit(void)
 			PRINT_INFO("sqatgt: Stopping NPIV host%ld.\n",
 				   vha->host_no);
 
+			sqa_tgt_request_stop(sqa_tgt);
 			qlt_stop_phase1(sqa_tgt->qla_tgt);
 			qlt_del_vtarget(wwn_to_u64(vha->port_name));
 		}
@@ -2515,6 +2614,7 @@ static void __exit sqa_exit(void)
 			PRINT_INFO("sqatgt: Stopping host%ld.\n",
 				   vha->host_no);
 
+			sqa_tgt_request_stop(sqa_tgt);
 			qlt_stop_phase1(sqa_tgt->qla_tgt);
 			scst_unregister_target(sqa_tgt->scst_tgt);
 		}
