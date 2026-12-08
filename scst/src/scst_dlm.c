@@ -1868,17 +1868,14 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 				 DLM_LKF_VALBLK, reg_ua_name, NULL);
 	if (res < 0) {
-		res = -EFAULT;
 		PRINT_ERROR("locking %s.%s failed", dev->virt_name,
 			    reg_ua_name);
 		goto cancel;
 	} else if (ua->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
-		res = -EINVAL;
 		PRINT_WARNING("%s.%s has an invalid lock value block",
 			      dev->virt_name, reg_ua_name);
 		goto unlock_cancel;
 	} else if (ua_lvb->version != 1) {
-		res = -EPROTONOSUPPORT;
 		PRINT_ERROR("%s.%s.version = %d instead of 1",
 			    dev->virt_name, reg_ua_name,
 			    ua_lvb->version);
