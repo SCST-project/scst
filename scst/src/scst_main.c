@@ -359,24 +359,43 @@ out:
 }
 EXPORT_SYMBOL(__scst_register_target_template_non_gpl);
 
+static DECLARE_WAIT_QUEUE_HEAD(scst_sysfs_works_waitQ);
+
+/*
+ * Decrement *pcount, an active sysfs works counter, and wake up
+ * scst_wait_no_sysfs_works() when it drops to zero.
+ */
+void scst_dec_sysfs_works_count(int *pcount)
+{
+	lockdep_assert_held(&scst_mutex);
+
+	if (--*pcount == 0)
+		wake_up_all(&scst_sysfs_works_waitQ);
+}
+
 /*
  * Wait until *pcount, an active sysfs works counter protected by scst_mutex,
  * drops to zero. Must be called with scst_mutex held; drops and reacquires it
- * while waiting. The wait is unbounded, since giving up would let a queued
- * work call into a driver being torn down, so periodically report what is
- * being waited for instead of hanging silently.
+ * while waiting, and returns only after seeing zero under scst_mutex. The
+ * caller is expected to have stopped new increments already. The wait is
+ * unbounded, since giving up would let a queued work call into a driver being
+ * torn down, so periodically report what is being waited for instead of
+ * hanging silently.
  */
 static void scst_wait_no_sysfs_works(int *pcount, const char *category, const char *name)
 {
-	unsigned int waited_ms = 0;
+	unsigned int waited_sec = 0;
+
+	lockdep_assert_held(&scst_mutex);
 
 	while (*pcount > 0) {
-		if (waited_ms != 0 && waited_ms % 10000 == 0)
-			PRINT_WARNING("Still waiting for %d active sysfs work(s) of %s %s (%u sec)",
-				      *pcount, category, name, waited_ms / 1000);
 		mutex_unlock(&scst_mutex);
-		msleep(100);
-		waited_ms += 100;
+		if (!wait_event_timeout(scst_sysfs_works_waitQ,
+					READ_ONCE(*pcount) == 0, 10 * HZ)) {
+			waited_sec += 10;
+			PRINT_WARNING("Still waiting for %d active sysfs work(s) of %s %s (%u sec)",
+				      READ_ONCE(*pcount), category, name, waited_sec);
+		}
 		mutex_lock(&scst_mutex);
 	}
 }

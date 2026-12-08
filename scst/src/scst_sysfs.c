@@ -628,7 +628,7 @@ static void scst_ungrab_tgtt_ptr(struct scst_tgt_template *tgtt)
 	TRACE_ENTRY();
 
 	mutex_lock(&scst_mutex);
-	tgtt->tgtt_active_sysfs_works_count--;
+	scst_dec_sysfs_works_count(&tgtt->tgtt_active_sysfs_works_count);
 	mutex_unlock(&scst_mutex);
 
 	TRACE_EXIT();
@@ -668,7 +668,7 @@ static void scst_tgt_sysfs_work_end(struct scst_tgt *tgt)
 	TRACE_ENTRY();
 
 	mutex_lock(&scst_mutex);
-	tgt->tgt_active_sysfs_works_count--;
+	scst_dec_sysfs_works_count(&tgt->tgt_active_sysfs_works_count);
 	mutex_unlock(&scst_mutex);
 
 	TRACE_EXIT();
@@ -796,7 +796,7 @@ static void scst_ungrab_devt_ptr(struct scst_dev_type *devt)
 	TRACE_ENTRY();
 
 	mutex_lock(&scst_mutex);
-	devt->devt_active_sysfs_works_count--;
+	scst_dec_sysfs_works_count(&devt->devt_active_sysfs_works_count);
 	mutex_unlock(&scst_mutex);
 
 	TRACE_EXIT();
