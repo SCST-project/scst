@@ -443,6 +443,29 @@ out_err_up:
 EXPORT_SYMBOL(scst_unregister_target_template);
 
 /*
+ * Undo a partial scst_tgt_sysfs_create() for a target that never got onto
+ * tgt_list. Must be called with scst_mutex held; drops and reacquires it.
+ *
+ * The target's sysfs entries have been visible, so works holding tgt_kobj
+ * references (e.g. "enabled", "rel_tgt_id") may already be queued or running.
+ * Mirror scst_unregister_target(): make them no-ops, wait for a running one,
+ * then wait for all kobject references to be dropped, since the caller frees
+ * the embedded kobject with scst_free_tgt().
+ */
+void scst_tgt_sysfs_abort(struct scst_tgt *tgt)
+{
+	lockdep_assert_held(&scst_mutex);
+
+	tgt->tgt_unregistering = 1;
+	scst_wait_no_sysfs_works(&tgt->tgt_active_sysfs_works_count,
+				 "target", tgt->tgt_name);
+	mutex_unlock(&scst_mutex);
+	scst_tgt_sysfs_del(tgt);
+	scst_tgt_sysfs_put(tgt);
+	mutex_lock(&scst_mutex);
+}
+
+/*
  * scst_register_target() - register target
  *
  * Registers a target for template vtt and returns new target structure on
@@ -503,20 +526,7 @@ out:
 	return tgt;
 
 out_sysfs_del:
-	/*
-	 * The "enabled" attribute has been visible, so enable/disable works
-	 * holding tgt_kobj references may already be queued or running.
-	 * Mirror scst_unregister_target(): make them no-ops, wait for a
-	 * running one, then wait for all kobject references to be dropped,
-	 * since scst_free_tgt() below frees the embedded kobject too.
-	 */
-	tgt->tgt_unregistering = 1;
-	scst_wait_no_sysfs_works(&tgt->tgt_active_sysfs_works_count,
-				 "target", tgt->tgt_name);
-	mutex_unlock(&scst_mutex);
-	scst_tgt_sysfs_del(tgt);
-	scst_tgt_sysfs_put(tgt);
-	goto out_free_tgt;
+	scst_tgt_sysfs_abort(tgt);
 
 out_unlock:
 	mutex_unlock(&scst_mutex);
