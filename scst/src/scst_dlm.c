@@ -17,6 +17,7 @@
  */
 
 #include <linux/types.h>
+#include <linux/delay.h>
 #include <linux/dlm.h>
 #include <linux/kmod.h>
 #include <linux/vmalloc.h>
@@ -128,6 +129,14 @@ static int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode,
 			    scst_dlm_ast, lksb, bast);
 	if (res < 0)
 		goto out;
+	/*
+	 * NOQUEUE still completes asynchronously on the lock master. Keep
+	 * the request alive until its AST reports a grant or refusal.
+	 */
+	if (flags & DLM_LKF_NOQUEUE) {
+		wait_for_completion(&lksb->completion);
+		return lksb->lksb.sb_status;
+	}
 	res = wait_for_completion_timeout(&lksb->completion, 60 * HZ);
 	if (res > 0)
 		res = lksb->lksb.sb_status;
@@ -314,6 +323,44 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 }
 
 /*
+ * The sender retains all UA locks until it sees an empty queue. Stage the
+ * whole batch before delivery so a transient read failure can be retried
+ * without losing an entry or delivering the preceding entries twice.
+ */
+static void scst_dlm_receive_remote_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+					struct scst_dev_registrant *reg, bool *modified_lvb)
+{
+	struct scst_dlm_rem_ua *ua, *next;
+	LIST_HEAD(received);
+	int i;
+
+	for (i = 0; i < reg->next_rem_ua_idx; i++) {
+		ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, i);
+		if (IS_ERR(ua))
+			break;
+		if (ua)
+			list_add_tail(&ua->rem_ua_list_entry, &received);
+	}
+
+	list_for_each_entry_safe(ua, next, &received, rem_ua_list_entry) {
+		if (i == reg->next_rem_ua_idx && reg->tgt_dev)
+			scst_pr_send_ua_reg(dev, reg, ua->key, ua->asc, ua->ascq);
+		scst_dlm_pr_reg_release_rem_ua(ua);
+	}
+
+	if (i == reg->next_rem_ua_idx) {
+		struct pr_reg_lvb *reg_lvb = (void *)reg->lvb;
+
+		/* Publish the empty queue when the registrant lock returns to CR. */
+		reg->next_rem_ua_idx = 0;
+		reg_lvb->next_rem_ua_idx = 0;
+		*modified_lvb = true;
+	} else {
+		queue_delayed_work(dev->pr_dlm->upd_wq, &dev->pr_dlm->retry_ua_work, HZ);
+	}
+}
+
+/*
  * Update local PR and registrant information from the content of the DLM LVB's.
  * Caller must hold PR_DATA_LOCK in PW mode.
  *
@@ -416,6 +463,8 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			reg->dlm_idx = i;
 			reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
 			reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
+			if (!reg->next_rem_ua_idx)
+				scst_dlm_release_sent_uas(ls, reg);
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
 			if (reg_lvb->is_holder) {
 				if (dev->pr_is_set)
@@ -435,26 +484,8 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 
 		/* Does the registrant have UAs that need to be delivered here? */
 		if (unlikely(reg->registered_by_nodeid == pr_dlm->local_nodeid &&
-			     reg->next_rem_ua_idx)) {
-			int j;
-
-			for (j = 0; j < reg->next_rem_ua_idx; j++) {
-				struct scst_dlm_rem_ua *ua;
-
-				ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, j);
-				if (ua) {
-					if (reg->tgt_dev)
-						scst_pr_send_ua_reg(dev, reg, ua->key,
-								    ua->asc, ua->ascq);
-					scst_dlm_free_rem_ua(ua);
-				}
-			}
-			/* Reset the incoming queue and tell other nodes to re-read */
-			reg->next_rem_ua_idx = 0;
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
-			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
-			*modified_lvb = true;
-		}
+			     reg->next_rem_ua_idx))
+			scst_dlm_receive_remote_uas(dev, ls, reg, modified_lvb);
 
 		scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
 				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, NULL,
@@ -1172,6 +1203,7 @@ unlock_dlm_pr:
 
 	cancel_work_sync(&pr_dlm->copy_from_dlm_work);
 	cancel_work_sync(&pr_dlm->copy_to_dlm_work);
+	cancel_delayed_work_sync(&pr_dlm->retry_ua_work);
 	cancel_work_sync(&pr_dlm->lvb_upd_work);
 	cancel_work_sync(&pr_dlm->reread_lvb_work);
 
@@ -1448,6 +1480,89 @@ unlock_ls:
 	PRINT_INFO("Finished notifying other nodes about the new PR state");
 }
 
+/* Read and acknowledge the latest registrant queues under PR_DATA_LOCK. */
+static int scst_read_pr_lvb(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
+{
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
+	int flags = DLM_LKF_CONVERT;
+	int res;
+
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
+				 NULL);
+	if (res < 0) {
+		PRINT_WARNING("dlm_lock(%s.%s) returned %d", dev->virt_name,
+			      PR_DATA_LOCK, res);
+		return res;
+	}
+	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
+		PRINT_WARNING("%s.%s has an invalid lock value block",
+			      dev->virt_name, PR_DATA_LOCK);
+		res = -EINVAL;
+	} else {
+		res = scst_copy_from_dlm(dev, ls, modified_lvb);
+		flags |= DLM_LKF_VALBLK;
+	}
+	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
+			   flags, PR_DATA_LOCK, NULL);
+	return res;
+}
+
+/*
+ * These NOQUEUE grants have no blocking AST, pending conversions or
+ * value block to write. Keep the status block until the unlock AST
+ * completes. A rejected submission schedules no callback.
+ */
+static void scst_dlm_unlock_noqueue(dlm_lockspace_t *ls, struct scst_lksb *lksb)
+{
+	for (;;) {
+		int res = dlm_unlock(ls, lksb->lksb.sb_lkid, 0, &lksb->lksb, lksb);
+
+		if (!res)
+			break;
+		if (res == -ENOENT)
+			return;
+		PRINT_WARNING("Could not submit DLM unlock for %08x: %d", lksb->lksb.sb_lkid, res);
+		msleep(1000);
+	}
+	wait_for_completion(&lksb->completion);
+}
+
+/*
+ * An earlier delivery stopped part way through a batch. Obtain PR_LOCK
+ * before reading the current LVB, just as when joining a lockspace. Do
+ * not wait for PR_LOCK under ls_mutex: its owner may need our BAST work.
+ */
+static void scst_retry_remote_uas(struct work_struct *work)
+{
+	struct scst_pr_dlm_data *pr_dlm = container_of(to_delayed_work(work),
+						       struct scst_pr_dlm_data, retry_ua_work);
+	struct scst_lksb pr_lksb = {};
+	bool modified_lvb = false;
+	dlm_lockspace_t *ls;
+	int res;
+
+	mutex_lock(&pr_dlm->ls_mutex);
+	ls = pr_dlm->ls;
+	if (!ls)
+		goto out;
+
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, DLM_LKF_NOQUEUE, PR_LOCK, NULL);
+	if (!res) {
+		res = scst_read_pr_lvb(pr_dlm->dev, ls, &modified_lvb);
+		if (modified_lvb)
+			scst_trigger_reread_lvb(pr_dlm, ls);
+		scst_dlm_unlock_noqueue(ls, &pr_lksb);
+	}
+	if (res < 0) {
+		if (res == -EINVAL)
+			queue_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work);
+		queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->retry_ua_work, HZ);
+	}
+out:
+	mutex_unlock(&pr_dlm->ls_mutex);
+}
+
 /*
  * Note: the scst_copy_from_dlm() call below runs outside command context. It
  * is protected against device removal because scst_pr_dlm_cleanup() is
@@ -1473,26 +1588,8 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 		goto unlock_ls;
 	scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->pre_upd_lksb,
 			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-				 NULL);
-	if (res < 0) {
-		PRINT_WARNING("dlm_lock(%s.%s) returned %d", dev->virt_name,
-			      PR_DATA_LOCK, res);
-		goto unlock_pr;
-	}
-	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
-		PRINT_WARNING("%s.%s has an invalid lock value block",
-			      dev->virt_name, PR_DATA_LOCK);
-		res = -EINVAL;
-		goto unlock_pr;
-	}
-	res = scst_copy_from_dlm(dev, ls, &modified_lvb);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	res = scst_read_pr_lvb(dev, ls, &modified_lvb);
 
-unlock_pr:
 	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb.lksb,
 		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
 		      &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
@@ -1610,6 +1707,7 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->copy_to_dlm_work, scst_copy_to_dlm_work);
 	INIT_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
 	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
+	INIT_DELAYED_WORK(&pr_dlm->retry_ua_work, scst_retry_remote_uas);
 	pr_dlm->latest_lscr_attempt = jiffies - 100 * HZ;
 
 	res = -ENOMEM;
@@ -1618,25 +1716,16 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 		goto err_free;
 
 	pr_dlm->from_wq = create_st_wq("%s_from_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->from_wq)) {
-		res = PTR_ERR(pr_dlm->from_wq);
-		pr_dlm->from_wq = NULL;
+	if (!pr_dlm->from_wq)
 		goto err_free;
-	}
 
 	pr_dlm->to_wq = create_st_wq("%s_to_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->to_wq)) {
-		res = PTR_ERR(pr_dlm->to_wq);
-		pr_dlm->to_wq = NULL;
+	if (!pr_dlm->to_wq)
 		goto err_free;
-	}
 
 	pr_dlm->upd_wq = create_st_wq("%s_upd_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->upd_wq)) {
-		res = PTR_ERR(pr_dlm->upd_wq);
-		pr_dlm->upd_wq = NULL;
+	if (!pr_dlm->upd_wq)
 		goto err_free;
-	}
 
 	/*
 	 * Instantiate the lockspace such that APTPL registration information
@@ -1692,6 +1781,7 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		if (pr_dlm->to_wq)
 			cancel_work_sync(&pr_dlm->copy_to_dlm_work);
 		if (pr_dlm->upd_wq) {
+			cancel_delayed_work_sync(&pr_dlm->retry_ua_work);
 			cancel_work_sync(&pr_dlm->lvb_upd_work);
 			cancel_work_sync(&pr_dlm->reread_lvb_work);
 		}
@@ -1844,8 +1934,8 @@ static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *u
 /*
  * scst_dlm_pr_reg_recv_rem_ua - receive a remotely generated UNIT ATTENTION for this registrant
  *
- * This will read unit attention that was 'published' by another node as a lock.  The resultant
- * struct scst_dlm_rem_ua will NOT be inserted into a list on this node.
+ * Return the UA published in the peer's lock, NULL for an invalid entry,
+ * or an error pointer if the read failed.
  */
 static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *dev,
 							   dlm_lockspace_t *ls,
@@ -1859,17 +1949,22 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 
 	ua = scst_dlm_alloc_rem_ua();
 	if (!ua)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
 	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx, index);
 
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
-				 DLM_LKF_VALBLK, reg_ua_name, NULL);
+	/*
+	 * PR can read the sender's CR lock without writing the LVB back on
+	 * unlock. In particular, preserve VALNOTVALID across batch retries.
+	 */
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PR, &ua->lksb,
+				 DLM_LKF_NOQUEUE | DLM_LKF_VALBLK, reg_ua_name, NULL);
 	if (res < 0) {
-		PRINT_ERROR("locking %s.%s failed", dev->virt_name,
-			    reg_ua_name);
-		goto cancel;
+		if (res != -EAGAIN)
+			PRINT_ERROR("locking %s.%s failed: %d", dev->virt_name, reg_ua_name, res);
+		scst_dlm_free_rem_ua(ua);
+		return ERR_PTR(res);
 	} else if (ua->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
 		PRINT_WARNING("%s.%s has an invalid lock value block",
 			      dev->virt_name, reg_ua_name);
@@ -1889,14 +1984,13 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	 * Now unlock again, we're done reading this from the DLM and have no
 	 * further interest in this lock object.
 	 */
-	scst_dlm_rm_rem_ua_ls(ls, ua);
+	scst_dlm_unlock_noqueue(ls, &ua->lksb);
 
 	return ua;
 
 unlock_cancel:
-	scst_dlm_rm_rem_ua_ls(ls, ua);
+	scst_dlm_unlock_noqueue(ls, &ua->lksb);
 
-cancel:
 	scst_dlm_free_rem_ua(ua);
 	return NULL;
 }
