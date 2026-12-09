@@ -402,6 +402,8 @@ must remain attached to individual definitions.
 | Checkpatch, Coccinelle | Use the existing SCST rule-specific comment on the construct. Keep project-wide style rules and tool notices in policy. |
 | Sparse, Smatch | Match external headers and exact messages in policy. Smatch also reports the function for its two reviewed IRQ-mode exceptions. |
 | SCST code style | Fix violations of SCS.1. The check has no suppressions. |
+| ShellCheck | Put `# shellcheck disable=SC…` before the shell command that needs the exception. |
+| Coverity Scan | Record the decision and rationale on the reported defect in Coverity Scan. Existing `__COVERITY__` branches change the code paths the analyzer sees. |
 
 Use a standalone comment immediately before the relevant construct:
 
@@ -424,7 +426,7 @@ Consecutive Cppcheck annotations before one construct may share a preceding
 rationale comment. Code, file scopes, block ends and individual inline reasons
 stop inheritance; each diagnostic ID, symbol and range remains independent.
 
-SCST contracts and reviewed exceptions come from the frozen historical branch
+The original Checkpatch, Cppcheck and Coccinelle contracts and exceptions come from the frozen historical branch
 at `ee5e4173fff7`. Changed historical contexts require a fresh review before
 reattaching an exception.
 Use the policy inventory above for the complete current list and reasons.
