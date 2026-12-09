@@ -3149,6 +3149,7 @@ static bool scst_check_auto_sense(struct scst_cmd *cmd)
 		    cmd->host_status == DID_TRANSPORT_FAILFAST ||
 		    cmd->host_status == DID_ALLOC_FAILURE) {
 			scst_set_busy(cmd);
+		/* NOLINTNEXTLINE(bugprone-branch-clone) DID_RESET defers to sense handling. */
 		} else if (cmd->host_status == DID_RESET) {
 			/* Postpone handling to scst_check_sense() */
 		} else if (cmd->host_status == DID_ABORT ||

@@ -9,94 +9,7 @@
     "linuxkernel-must-check-errs"
   ],
   "notes": [
-    "Checks run on configured C translation units and their included headers. Clang Static Analyzer has its own target.",
-    "Reviewed exceptions match the exact repository file, line, check and message."
-  ],
-  "exceptions": [
-    {
-      "file": "iscsi-scst/usr/chap.c",
-      "line": 567,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 2 consecutive identical branches",
-      "reason": "SHA-256 and SHA3-256 have separate algorithm constants with equal digest lengths."
-    },
-    {
-      "file": "iscsi-scst/usr/chap.c",
-      "line": 708,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 2 consecutive identical branches",
-      "reason": "SHA-256 and SHA3-256 have separate algorithm constants with equal digest lengths."
-    },
-    {
-      "file": "qla2x00t-32gbit/qla_inline.h",
-      "line": 423,
-      "check": "bugprone-branch-clone",
-      "message": "repeated branch body in conditional chain",
-      "reason": "The upstream QLogic helper checks distinct mode-specific exchange limits. Each successful test enables the same capability."
-    },
-    {
-      "file": "scst/include/scst.h",
-      "line": 5743,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 4 consecutive identical branches",
-      "reason": "The repeated branches come from the kernel set_current_state macro on this configuration."
-    },
-    {
-      "file": "scst/src/dev_handlers/scst_vdisk_main.c",
-      "line": 1226,
-      "check": "bugprone-branch-clone",
-      "message": "if with identical then and else branches",
-      "reason": "Write-through and cached queue algorithm defaults are separately named settings with the same current value."
-    },
-    {
-      "file": "scst/src/dev_handlers/scst_vdisk_main.c",
-      "line": 3463,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 2 consecutive identical branches",
-      "reason": "REPORT TARGET PORT GROUPS and SET TARGET PORT GROUPS use distinct opcodes and service actions with the same numeric service action."
-    },
-    {
-      "file": "scst/src/scst_main.c",
-      "line": 854,
-      "check": "bugprone-branch-clone",
-      "message": "if with identical then and else branches",
-      "reason": "The acquisition annotation expands to configuration-dependent kernel lockdep code."
-    },
-    {
-      "file": "scst/src/scst_main.c",
-      "line": 934,
-      "check": "bugprone-branch-clone",
-      "message": "if with identical then and else branches",
-      "reason": "Successful acquisition and failure must issue different lockdep annotations even when both expand to no-ops."
-    },
-    {
-      "file": "scst/src/scst_targ.c",
-      "line": 3152,
-      "check": "bugprone-branch-clone",
-      "message": "repeated branch body in conditional chain",
-      "reason": "DID_RESET defers to sense handling. DID_TARGET_FAILURE with a SCSI status preserves the target status."
-    },
-    {
-      "file": "scst/src/scst_tg.c",
-      "line": 341,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 2 consecutive identical branches",
-      "reason": "REPORT and SET TARGET PORT GROUPS are separately permitted in standby; their service action codes have equal values."
-    },
-    {
-      "file": "scst/src/scst_tg.c",
-      "line": 390,
-      "check": "bugprone-branch-clone",
-      "message": "switch has 2 consecutive identical branches",
-      "reason": "REPORT and SET TARGET PORT GROUPS are separately permitted when unavailable; their service action codes have equal values."
-    },
-    {
-      "file": "scst/src/scst_tg.c",
-      "line": 1823,
-      "check": "bugprone-sizeof-expression",
-      "message": "suspicious usage of 'sizeof()' on an expression of pointer type",
-      "reason": "The asynchronous callback receives a copy of the wait pointer and decodes that pointer from its payload."
-    }
+    "Checks run on configured C translation units and their included headers. Clang Static Analyzer has its own target."
   ],
   "kernel_header_checks": [
     {
@@ -114,6 +27,30 @@
       "check": "bugprone-sizeof-expression",
       "message": "suspicious usage of 'sizeof()' on an expression of pointer type",
       "reason": "The RCU iterator checks the size of the pointer being loaded in its kernel macro expansion."
+    }
+  ],
+  "source_exceptions": [
+    {
+      "file": "qla2x00t-32gbit/qla_inline.h",
+      "source": [
+        "if (qla_ini_mode_enabled(vha) &&",
+        "(vha->ql2xiniexchg > FW_DEF_EXCHANGES_CNT))",
+        "return true;"
+      ],
+      "check": "bugprone-branch-clone",
+      "message": "repeated branch body in conditional chain",
+      "reason": "The upstream QLogic helper checks distinct mode-specific exchange limits. Each successful test enables the same capability."
+    },
+    {
+      "file": "scst/include/scst.h",
+      "source": [
+        "if (list_empty(&wq_entry->entry))",
+        "__add_wait_queue(wq_head, wq_entry);",
+        "set_current_state(state);"
+      ],
+      "check": "bugprone-branch-clone",
+      "message": "switch has 4 consecutive identical branches",
+      "reason": "set_current_state expands to configuration-dependent kernel code. The complete header is hashed for SCST_INTF_VER."
     }
   ]
 }

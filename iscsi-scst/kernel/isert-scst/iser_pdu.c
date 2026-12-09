@@ -476,6 +476,12 @@ int isert_alloc_conn_resources(struct isert_conn *isert_conn)
 		}
 	}
 
+	/*
+	 * QueuedCommands is clamped before assignment. Twice that depth plus 32 is positive, and
+	 * allocation failures leave before posting the list.
+	 * clang-suppress core.NullDereference: Access to field 'wr' results in a dereference of
+	 * a null pointer (loaded from variable 'first_pdu')
+	 */
 	err = isert_post_recv(isert_conn, &first_pdu->wr[0], to_alloc);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to post recv err:%d", err);

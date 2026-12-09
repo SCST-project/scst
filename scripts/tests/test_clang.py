@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clang import analyze
 from clang.commands import frontend_args
+from clang.exceptions import source_exceptions
 
 
 class ClangTests(unittest.TestCase):
@@ -57,12 +58,12 @@ class ClangTests(unittest.TestCase):
         self.source.write_text(" list_for_each_entry_rcu(item, head, member) {}\n")
         rule = dict(macro="list_for_each_entry_rcu", check="example-check",
                     message="size", reason="pointer load")
-        policy = dict(exceptions=[], macro_exceptions=[rule])
+        policy = dict(macro_exceptions=[rule])
         finding = dict(file=str(self.source), line=1, column=2, check="example-check", message="size")
         for change, expected in (({}, "pointer load"), ({"column": 3}, None),
                                  ({"message": "other"}, None), ({"check": "other"}, None)):
             self.assertEqual(analyze.diagnostic_exception({**finding, **change}, self.root, None,
-                                                         policy), expected)
+                                                         policy, {}), expected)
 
     def test_kernel_exceptions_require_the_configured_external_header(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -74,19 +75,44 @@ class ClangTests(unittest.TestCase):
                                                 tree, tree / "external/scst")
             self.assertEqual(kernel, tree)
             header = tree / "include/linux/asm.h"
+            header.write_text("before\nasm();\nafter\n")
             finding = dict(file=str(header), line=2, column=1, check="core.Test", message="value")
-            rule = dict(finding, file="include/linux/asm.h", reason="inline asm")
-            policy = dict(exceptions=[], kernel_exceptions=[rule])
+            rule = dict(file="include/linux/asm.h", source=["asm();"], check="core.Test",
+                        message="value", reason="inline asm")
+            policy = dict(kernel_exceptions=[rule])
             for change, expected in (({}, "inline asm"), ({"line": 3}, None),
                                      ({"file": str(self.source)}, None)):
                 self.assertEqual(analyze.diagnostic_exception({**finding, **change}, self.root,
-                                                             kernel, policy), expected)
-            self.assertIsNone(analyze.diagnostic_exception(finding.copy(), self.root, None, policy))
-            policy = dict(exceptions=[], kernel_header_checks=[dict(check="core.Test", reason="kernel")])
+                                                             kernel, policy, {}), expected)
+            self.assertIsNone(analyze.diagnostic_exception(finding.copy(), self.root, None, policy, {}))
+            policy = dict(kernel_header_checks=[dict(check="core.Test", reason="kernel")])
             for path, expected in ((header, "kernel"), (tree / "drivers/test.h", None),
                                    (self.source, None), (header.with_suffix(".c"), None)):
                 self.assertEqual(analyze.diagnostic_exception(dict(finding, file=str(path)),
-                                                             self.root, kernel, policy), expected)
+                                                             self.root, kernel, policy, {}), expected)
+
+    def test_source_excerpts_move_but_must_remain_unique(self):
+        rule = dict(file="scst/file.c", source=["if (b)", "return 1;"], check="test-check",
+                    message="duplicate", reason="distinct modes")
+        policy = dict(source_exceptions=[rule])
+        finding = dict(file=str(self.source), check=rule["check"], message=rule["message"])
+        original = "if (a)\n  return 1;\nif (b)\n  return 1;\n"
+        for source, line, expected in ((original, 4, rule["reason"]), (original, 2, None),
+                                       ("\n" + original, 5, rule["reason"]),
+                                       (original * 2, 4, None),
+                                       (original.replace("if (b)", "if (c)"), 4, None)):
+            self.source.write_text(source)
+            self.assertEqual(analyze.diagnostic_exception(dict(finding, line=line), self.root,
+                                                         None, policy, {}), expected)
+
+    def test_tidy_requires_one_enabled_check_and_a_reason(self):
+        checks = ["bugprone-branch-clone"]
+        for marker in ("NOLINT", "NOLINTBEGIN", "NOLINTNEXTLINE(*) broad",
+                       "NOLINTNEXTLINE(clang-diagnostic-error) wrong check",
+                       "NOLINTNEXTLINE(bugprone-branch-clone)"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                source_exceptions(f"/* {marker} */\nint i;\n", "test.c", "clang-tidy", checks)
+        self.assertEqual(source_exceptions('char *s = "NOLINT";', "test.c", "clang-tidy", checks), [])
 
     def test_malformed_database_reports_an_incomplete_scan(self):
         db = self.root / "compile_commands.json"
@@ -104,12 +130,14 @@ class ClangTests(unittest.TestCase):
     def test_duplicate_contexts_and_exact_exceptions(self):
         db = self.root / "compile_commands.json"
         db.write_text(json.dumps([self.entry, dict(self.entry, arguments=self.args + ["-DSECOND"])]))
-        warning = dict(file=str(self.source), line=3, column=7, check="core.Example", message="warning")
-        policy = dict(exceptions=[dict(warning, file="scst/file.c", reason="fixture")])
-        for second, status in (([warning, dict(warning, line=4)], 1), (ValueError("broken"), 2)):
+        self.source.write_text("/*\n * Reviewed fixture.\n * clang-suppress core.Example: warning\n"
+                               " */\ncall();\ncall();\n")
+        warning = dict(file=str(self.source), line=5, column=7, check="core.Example", message="warning")
+        for second, status in (([warning, dict(warning, line=6), dict(warning, message="other"),
+                                dict(warning, check="core.Other")], 1), (ValueError("broken"), 2)):
             with self.subTest(second=second), patch.dict(os.environ, LINT_DEFER_REPORTS="1"), \
                     patch.object(analyze, "tracked_sources", return_value=[self.source]), \
-                    patch.object(analyze, "load_policy", return_value=policy), \
+                    patch.object(analyze, "load_policy", return_value={}), \
                     patch.object(analyze, "prepare"), \
                     patch.object(analyze, "analyze_unit", side_effect=[[dict(warning)], second]):
                 self.assertEqual(analyze.execute(self.root, "clang", db), status)
@@ -117,7 +145,7 @@ class ClangTests(unittest.TestCase):
                 self.assertEqual(report["selected_commands"], ["scst/file.c"] * 2)
                 if status == 1:
                     self.assertEqual(report["completed_commands"], report["selected_commands"])
-                    self.assertEqual((report["ignored"], report["remaining"]), (2, 1))
+                    self.assertEqual((report["ignored"], report["remaining"]), (2, 3))
                 else:
                     self.assertEqual(len(report["completed_commands"]), 1)
                     self.assertIn("broken", report["failures"][0])

@@ -3,12 +3,11 @@
 import functools
 import re
 
-NON_CODE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|'
-                      r'/\*.*?(?:\*/|\Z)|//(?:\\\n|[^\n])*', re.S)
+from lint_scope import C_LITERAL_OR_COMMENT
 
 
 def code(text):
-    return NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
+    return C_LITERAL_OR_COMMENT.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
 
 
 @functools.lru_cache(maxsize=None)

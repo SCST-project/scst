@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from analyzer_policy import CLANG_TOOLS, load_policy  # noqa: E402
 from analyzer_report import show_result  # noqa: E402
 from clang.commands import frontend_args  # noqa: E402
+from clang.exceptions import anchored_exception, declarations  # noqa: E402
 from compile_commands import collect, read_database, write_json  # noqa: E402
 from lint_common import entrypoint, forced_kernel_root, log_path, report_lock, run  # noqa: E402
 from lint_kbuild import build_lock  # noqa: E402
@@ -117,12 +118,15 @@ def analyze_unit(tool, entry, directory, policy, log):
     return list(plist_findings(plist, cwd) if tool == "clang" else tidy_findings(directory, source, cwd))
 
 
-def diagnostic_exception(item, root, kernel, policy):
+def diagnostic_exception(item, root, kernel, policy, source_rules):
     path = Path(item["file"])
     if path.is_relative_to(root):
         relative = str(path.relative_to(root))
         item["file"] = relative
-        locations = policy["exceptions"]
+        key = relative, item["line"], item["check"], item["message"]
+        if key in source_rules:
+            return source_rules[key]
+        locations = policy.get("source_exceptions", [])
         for rule in policy.get("macro_exceptions", []):
             if rule["check"] == item["check"] and rule["message"] == item["message"]:
                 line = path.read_bytes().splitlines()[item["line"] - 1]
@@ -139,8 +143,7 @@ def diagnostic_exception(item, root, kernel, policy):
         locations = policy.get("kernel_exceptions", [])
     else:
         return None
-    return next((rule["reason"] for rule in locations if rule["file"] == relative and
-                 all(rule[key] == item[key] for key in ("line", "check", "message"))), None)
+    return anchored_exception(item, path, relative, locations)
 
 
 def execute(root, tool, database=None):
@@ -153,7 +156,12 @@ def execute(root, tool, database=None):
                       failures=[])
         try:
             policy = load_policy(tool)
-            eligible = {p for p in tracked_sources(root, tool) if p.suffix == ".c"}
+            sources = tracked_sources(root, tool)
+            inline = declarations(root, sources, tool, policy)
+            report["inline_exceptions"] = inline
+            source_rules = {(e["file"], e["line"], e["rule"], e["message"]): e["reason"]
+                            for e in inline if e["message"] is not None}
+            eligible = {p for p in sources if p.suffix == ".c"}
             if eligible:
                 prepare(tool, policy, log)
                 if database is None:
@@ -171,7 +179,7 @@ def execute(root, tool, database=None):
                     findings = analyze_unit(tool, entry, unit, policy, log)
                     kernel = forced_kernel_root(entry["arguments"], Path(entry["directory"]), root)
                     for item in findings:
-                        item["exception"] = diagnostic_exception(item, root, kernel, policy)
+                        item["exception"] = diagnostic_exception(item, root, kernel, policy, source_rules)
                     report["diagnostics"].extend(findings)
                     report["completed_commands"].append(name)
                 except (OSError, ValueError, TypeError, KeyError, IndexError,

@@ -176,9 +176,10 @@ class PolicyCliTests(unittest.TestCase):
         source = analyzer_policy.POLICY_PATH.parent.parent
         for name in ("analyzer_policy.py", "analyzer_setup.py", "lint_scope.py", "policy/common.json",
                      "policy/sparse.json", "policy/smatch.json", "policy/coccicheck.json",
-                     "policy/cppcheck.json", "policy/checkpatch.json", "policy/scs_lint.json"):
+                     "policy/cppcheck.json", "policy/checkpatch.json", "policy/scs_lint.json",
+                     "policy/clang.json", "policy/clang-tidy.json"):
             shutil.copyfile(source / name, self.scripts / name)
-        for name in ("style", "cppcheck", "coccinelle"):
+        for name in ("style", "cppcheck", "coccinelle", "clang"):
             shutil.copytree(source / name, self.scripts / name)
 
     def run_cli(self, *args):
@@ -218,6 +219,17 @@ class PolicyCliTests(unittest.TestCase):
         inventory = json.loads(result.stdout)
         self.assertEqual(inventory["selected_tracked_files"], expected)
         self.assertEqual(inventory["count"], len(expected))
+
+    def test_clang_inventory_reports_annotations_in_source_exports(self):
+        path = self.root / "scst/example.h"
+        path.parent.mkdir()
+        path.write_text("/* NOLINTNEXTLINE(bugprone-branch-clone) Equal constants. */\n"
+                        "int f(int x);\n")
+        shown = self.run_cli("show", "clang-tidy", "--format=json")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        entry, = json.loads(shown.stdout)["inline_exceptions"]
+        self.assertEqual((entry["file"], entry["line"], entry["reason"]),
+                         ("scst/example.h", 2, "Equal constants."))
 
     def test_native_report_includes_every_exception_and_effective_exclusion(self):
         for tool, count in (("sparse", 0), ("smatch", 2)):

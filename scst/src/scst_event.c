@@ -580,10 +580,20 @@ static int scst_event_release(struct inode *inode, struct file *file)
 	mutex_lock(&scst_event_mutex); /* to sync with timeout_work */
 	while (!list_empty(&priv->queued_events_list)) {
 		e = list_entry(priv->queued_events_list.next, typeof(*e), events_list_entry);
+		/*
+		 * The release helper unlinks the queued entry before freeing it. The next
+		 * iteration loads the updated head under scst_event_mutex.
+		 * clang-suppress unix.Malloc: Use of memory after it is released
+		 */
 		scst_release_event_entry(e);
 	}
 	while (!list_empty(&priv->processing_events_list)) {
 		e = list_entry(priv->processing_events_list.next, typeof(*e), events_list_entry);
+		/*
+		 * The release helper unlinks the processing entry before freeing it. The next
+		 * iteration loads the updated head under scst_event_mutex.
+		 * clang-suppress unix.Malloc: Use of memory after it is released
+		 */
 		scst_release_event_entry(e);
 	}
 	mutex_unlock(&scst_event_mutex);

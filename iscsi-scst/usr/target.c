@@ -290,6 +290,12 @@ void target_list_build(struct connection *conn, const char *target_name)
 					sizeof(portal), NULL, 0, NI_NUMERICHOST))
 				continue;
 
+			/*
+			 * Successful getsockname and getnameinfo precede the family comparison
+			 * on this listening socket.
+			 * clang-suppress core.UndefinedBinaryOperatorResult: The left operand of
+			 * '!=' is a garbage value
+			 */
 			if (ss2.ss_family != family)
 				continue;
 
@@ -492,6 +498,12 @@ bool target_redirected(const struct target *target, struct connection *conn)
 	if (p)
 		*p = '\0';
 
+	/*
+	 * getsockname filled the Internet socket address and getnameinfo succeeded before the
+	 * redirect address is formatted.
+	 * clang-suppress core.UndefinedBinaryOperatorResult: The left operand of '==' is a
+	 * garbage value
+	 */
 	if (sa.sa.sa_family == AF_INET6)
 		snprintf(addr, sizeof(addr), "[%s]", tmp);
 	else

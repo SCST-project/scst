@@ -616,6 +616,10 @@ static void free_all_acl(struct target *target)
 
 	while (!list_empty(&target->isns_head)) {
 		ini = list_entry(target->isns_head.q_forw, typeof(*ini), ilist);
+		/*
+		 * list_del calls remque before free. The next iteration reads the updated head.
+		 * clang-suppress unix.Malloc: Use of memory after it is released
+		 */
 		list_del(&ini->ilist);
 		free(ini);
 	}
@@ -1156,6 +1160,12 @@ static int scn_init(void)
 	}
 
 	/* protocol independent way ? */
+	/*
+	 * getsockname succeeded on this bound Internet socket and filled the family before its
+	 * port is selected.
+	 * clang-suppress core.UndefinedBinaryOperatorResult: The left operand of '==' is a
+	 * garbage value
+	 */
 	if (lss.sa.sa_family == AF_INET6)
 		scn_listen_port = ntohs(lss.sin6.sin6_port);
 	else
