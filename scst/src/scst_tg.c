@@ -338,6 +338,7 @@ static int scst_tg_accept_standby(struct scst_cmd *cmd)
 			goto out;
 		}
 		break;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) REPORT and SET use distinct opcodes. */
 	case MAINTENANCE_IN:
 		switch (cmd->cdb[1] & 0x1f) {
 		case MI_REPORT_TARGET_PGS:
@@ -387,6 +388,7 @@ static int scst_tg_accept_unav(struct scst_cmd *cmd)
 			goto out;
 		}
 		break;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) REPORT and SET use distinct opcodes. */
 	case MAINTENANCE_IN:
 		switch (cmd->cdb[1] & 0x1f) {
 		case MI_REPORT_TARGET_PGS:
@@ -1818,9 +1820,9 @@ static int scst_emit_stpg_event(struct scst_cmd *cmd, struct scst_dev_group *dg,
 
 		atomic_inc(&wait->stpg_wait_left);
 
-		rc = scst_ext_block_dev(dgd->dev,
-					scst_stpg_ext_blocking_done,
-					&wait, sizeof(wait), true);
+		/* NOLINTNEXTLINE(bugprone-sizeof-expression) Copy the wait pointer. */
+		rc = scst_ext_block_dev(dgd->dev, scst_stpg_ext_blocking_done, &wait, sizeof(wait),
+					true);
 		if (rc != 0) {
 			TRACE_DBG("scst_ext_block_dev() failed with %d, reverting (cmd %p)",
 				  rc, cmd);

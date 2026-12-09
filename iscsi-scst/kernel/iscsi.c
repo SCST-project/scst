@@ -590,6 +590,11 @@ void req_cmnd_release_force(struct iscsi_cmnd *req)
 	}
 	spin_unlock_bh(&conn->write_list_lock);
 
+	/*
+	 * LIST_HEAD initializes both links. On the reported empty path the safe iterator reaches
+	 * its sentinel without visiting an element.
+	 * clang-suppress core.uninitialized.Assign: Assigned value is uninitialized
+	 */
 	list_for_each_entry_safe(rsp, t, &cmds_list, write_list_entry) {
 		TRACE_MGMT_DBG("Putting write rsp %p", rsp);
 		list_del(&rsp->write_list_entry);

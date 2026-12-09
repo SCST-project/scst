@@ -1,15 +1,37 @@
 """Probe the production Clang Static Analyzer invocation on a temporary C file."""
 
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clang.analyze import analyze_unit
+from clang.analyze import analyze_unit, execute
 
 
 class NativeClangTests(unittest.TestCase):
+    def test_source_suppression_moves_and_preserves_native_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "probe.c"
+            db = root / "compile_commands.json"
+            entry = dict(file=str(path), directory=tmp, arguments=["cc", "-c", path.name])
+            db.write_text(json.dumps([entry]))
+            for shift in (0, 3):
+                path.write_text("\n" * shift + "int a(void) { int *p = 0;\n"
+                                "/* Reviewed fixture.\n"
+                                " * clang-suppress core.NullDereference: Dereference of null pointer "
+                                "(loaded from variable 'p')\n */\n"
+                                "return *p; }\nint b(void) { int *p = 0; return *p; }\n")
+                with patch("clang.analyze.tracked_sources", return_value=[path]):
+                    self.assertEqual(execute(root, "clang", db), 1)
+                report = json.loads((root / ".cache/lint/clang.json").read_text())
+                self.assertEqual((report["ignored"], report["remaining"]), (1, 1))
+                self.assertEqual(sorted((r["line"], bool(r["exception"])) for r in report["diagnostics"]),
+                                 [(5 + shift, True), (6 + shift, False)])
+
     def test_save_temps_leaves_preprocessed_input_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

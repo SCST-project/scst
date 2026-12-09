@@ -6409,6 +6409,12 @@ loff_t scst_bdev_size(const char *path)
 	if (rc)
 		return rc;
 
+	/*
+	 * The IS_ERR path returns PTR_ERR, which is nonzero. A successful open initializes
+	 * bdev_desc.bdev.
+	 * clang-suppress core.CallAndMessage: 1st function call argument is an uninitialized
+	 * value
+	 */
 	res = bdev_nr_bytes(bdev_desc.bdev);
 
 	scst_release_bdev(&bdev_desc);
@@ -13440,6 +13446,11 @@ void scst_process_reset(struct scst_device *dev,
 		spin_lock_irq(&sess->sess_list_lock);
 
 		TRACE_DBG("Searching in sess cmd list (sess=%p)", sess);
+		/*
+		 * The list cursor visits linked commands under sess_list_lock. A NULL exclusion
+		 * cannot equal a linked command.
+		 * clang-suppress core.NullDereference: Dereference of null pointer
+		 */
 		list_for_each_entry(cmd, &sess->sess_cmd_list,
 				    sess_cmd_list_entry) {
 			if (cmd == exclude_cmd)
@@ -13750,6 +13761,11 @@ void scst_dev_check_set_local_UA(struct scst_device *dev,
 	if (exclude)
 		exclude_tgt_dev = exclude->tgt_dev;
 
+	/*
+	 * A linked target device cannot equal a NULL exclusion. The list iterator advances
+	 * through the device list under dev_lock.
+	 * clang-suppress core.NullDereference: Dereference of null pointer
+	 */
 	list_for_each_entry(tgt_dev, &dev->dev_tgt_dev_list,
 			    dev_tgt_dev_list_entry) {
 		if (tgt_dev != exclude_tgt_dev)

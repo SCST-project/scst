@@ -601,6 +601,12 @@ check:
 			struct request_queue *q;
 
 			sBUG_ON(!fd_open);
+			/*
+			 * The device backend type is fixed at creation. The file-open path
+			 * cannot become the block backend across sysfs_create_file.
+			 * clang-suppress core.CallAndMessage: 1st function call argument is an
+			 * uninitialized value
+			 */
 			q = bdev_get_queue(bdev_desc.bdev);
 			virt_dev->unmap_opt_gran = q->limits.discard_granularity >> block_shift;
 			virt_dev->unmap_align = q->limits.discard_alignment >> block_shift;
@@ -1223,6 +1229,7 @@ next:
 	dev->d_sense = DEF_DSENSE;
 	dev->d_sense_saved = DEF_DSENSE;
 	dev->d_sense_default = DEF_DSENSE;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) The two queue defaults currently coincide. */
 	if (virt_dev->wt_flag && !virt_dev->nv_cache)
 		dev->queue_alg = DEF_QUEUE_ALG_WT;
 	else
@@ -3460,6 +3467,7 @@ static bool vdisk_no_fd_allowed_commands(const struct scst_cmd *cmd)
 			goto out;
 		}
 		break;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) REPORT and SET use distinct opcodes. */
 	case MAINTENANCE_IN:
 		switch (cmd->cdb[1] & 0x1f) {
 		case MI_REPORT_TARGET_PGS:

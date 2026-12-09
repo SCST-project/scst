@@ -1,10 +1,14 @@
 """Shared, tracked C source scope for SCST analyzers."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
 from analyzer_policy import source_policy
+
+C_LITERAL_OR_COMMENT = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?(?:\*/|\Z)|//(?:\\\n|[^\n])*', re.DOTALL)
 
 
 def in_scope(path: Path, root: Path, tool="common", *, policy=None) -> bool:

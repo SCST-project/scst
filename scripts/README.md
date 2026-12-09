@@ -273,14 +273,40 @@ timing profile even for a clean input. It requires PyYAML to read that export.
 Neither tool applies fixes. The driver preserves the original and replayed
 commands and native streams under `.cache/lint/`.
 
-A reviewed `exceptions` entry matches a repository-relative file, line, check
-and message. Clang's `kernel_exceptions` use the same fields relative to the
-external kernel tree selected by the command's forced Kconfig header.
-For clang-tidy, `kernel_header_checks` marks the listed checks advisory in that
-tree's include directories. `macro_exceptions` requires the exact check and
-message at the start of the named macro invocation in project source. Each
-exception records its reason. Inspect declarations with
-`make analyzer-policy ANALYZER=clang` or `ANALYZER=clang-tidy`.
+For a local clang-tidy finding, put a native comment immediately above the
+reported line, with one enabled check and its rationale:
+
+```c
+/* NOLINTNEXTLINE(bugprone-branch-clone) SHA-256 and SHA3-256 have equal digest lengths. */
+```
+
+clang-tidy applies the comment before exporting diagnostics. For a finding
+from `clang --analyze`, put the rationale and the exact checker and message
+in a standalone comment immediately above the reported line:
+
+```c
+/*
+ * list_del() unlinks the entry before free(). The next iteration reads the updated head.
+ * clang-suppress unix.Malloc: Use of memory after it is released
+ */
+```
+
+The SCST driver matches this comment against the primary location in the
+native plist. The path report remains available for review. Clang's native
+`[[clang::suppress]]` suppresses every checker on a statement.
+
+Keep exceptions for imported QLogic code, interface-version-hashed headers
+and external kernel headers in policy. A `source_exceptions` or
+`kernel_exceptions` entry matches an exact path, check, message and unique
+sequence of source lines ending at the diagnostic. Surrounding whitespace
+on each line is ignored. A changed or ambiguous excerpt leaves the finding
+visible. Kernel paths are relative to the tree selected by the command's
+forced Kconfig header. For clang-tidy, `kernel_header_checks` marks the listed
+checks advisory in that tree's include directories. `macro_exceptions`
+requires the exact check and message at the start of the named macro invocation.
+Inspect declarations with `make analyzer-policy ANALYZER=clang` or
+`ANALYZER=clang-tidy`. Native clang-tidy suppressions contribute to the
+declaration inventory and are absent from the exported finding count.
 Only completed diagnostics can match. Compiler command, frontend and missing
 report failures mark the run incomplete. Headers are analyzed through their
 consumers and can produce findings.
@@ -368,6 +394,14 @@ unrelated code or expressions invalidate the block. Other macro exceptions
 must remain attached to individual definitions.
 
 ## Source exceptions and provenance
+
+| Tool | Where to record a reviewed exception |
+| --- | --- |
+| clang-tidy, Cppcheck | Use the tool's native source comment for one named check. Cppcheck also supports a symbol constraint. |
+| Clang Static Analyzer | Use the SCST source comment with the exact checker and message. Keep the native path report. |
+| Checkpatch, Coccinelle | Use the existing SCST rule-specific comment on the construct. Keep project-wide style rules and tool notices in policy. |
+| Sparse, Smatch | Match external headers and exact messages in policy. Smatch also reports the function for its two reviewed IRQ-mode exceptions. |
+| SCST code style | Fix violations of SCS.1. The check has no suppressions. |
 
 Use a standalone comment immediately before the relevant construct:
 

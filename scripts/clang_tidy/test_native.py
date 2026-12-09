@@ -13,6 +13,22 @@ from clang.analyze import analyze_unit, execute, prepare
 
 
 class NativeTidyTests(unittest.TestCase):
+    def test_named_suppression_moves_with_its_macro_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "probe.c"
+            entry = dict(file=str(path), directory=tmp, arguments=["cc", "-c", path.name])
+            policy = load_policy("clang-tidy")
+            check = "bugprone-branch-clone"
+            for shift in (0, 3):
+                path.write_text("\n" * shift + "#define PICK(x) ((x) ? 1 : 1)\n"
+                                "int a(int x) {\n"
+                                "  /* NOLINTNEXTLINE(bugprone-branch-clone) Reviewed macro. */\n"
+                                "  return PICK(x);\n}\n"
+                                "int b(int x) { return PICK(x); }\n")
+                found = analyze_unit("clang-tidy", entry, root / str(shift), policy, root / "run.log")
+                self.assertEqual([item["line"] for item in found if item["check"] == check], [6 + shift])
+
     def test_distinct_commands_for_one_file_and_frontend_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

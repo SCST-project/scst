@@ -487,8 +487,13 @@ static int chap_initiator_auth_create_challenge(struct connection *conn)
 	 */
 	if (chap_rand(&random) < 0)
 		return CHAP_TARGET_ERROR;
-	conn->auth.chap.challenge_size =
-		random % (CHAP_CHALLENGE_MAX / 2) + CHAP_CHALLENGE_MAX / 2;
+	/*
+	 * chap_rand returns a negative errno on open or read failure, and succeeds only
+	 * after filling the entire value.
+	 * clang-suppress core.UndefinedBinaryOperatorResult: The left operand of '%' is
+	 * a garbage value
+	 */
+	conn->auth.chap.challenge_size = random % (CHAP_CHALLENGE_MAX / 2) + CHAP_CHALLENGE_MAX / 2;
 
 	conn->auth.chap.challenge = malloc(conn->auth.chap.challenge_size);
 	if (!conn->auth.chap.challenge)
@@ -564,6 +569,7 @@ static int chap_initiator_auth_check_response(struct connection *conn)
 	case CHAP_DIGEST_ALG_SHA1:
 		digest_len = CHAP_SHA1_DIGEST_LEN;
 		break;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) SHA-256 and SHA3-256 have equal digest lengths. */
 	case CHAP_DIGEST_ALG_SHA256:
 		digest_len = CHAP_SHA256_DIGEST_LEN;
 		break;
@@ -705,6 +711,7 @@ static int chap_target_auth_create_response(struct connection *conn)
 	case CHAP_DIGEST_ALG_SHA1:
 		digest_len = CHAP_SHA1_DIGEST_LEN;
 		break;
+	/* NOLINTNEXTLINE(bugprone-branch-clone) SHA-256 and SHA3-256 have equal digest lengths. */
 	case CHAP_DIGEST_ALG_SHA256:
 		digest_len = CHAP_SHA256_DIGEST_LEN;
 		break;
