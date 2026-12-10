@@ -119,9 +119,14 @@ static int isert_num_send_posted_on_err(const struct ib_send_wr *first_ib_wr,
 	return num_posted;
 }
 
+/*
+ * If @num_posted is not NULL, it is set to the number of WRs from the
+ * chain that were posted, which is num_wr on success and may be nonzero
+ * on failure.
+ */
 int isert_post_send(struct isert_conn *isert_conn,
 		    struct isert_wr *first_wr,
-		    int num_wr)
+		    int num_wr, int *num_posted)
 {
 #ifdef USE_PRE_440_WR_STRUCTURE
 	struct ib_send_wr *first_ib_wr = &first_wr->send_wr;
@@ -129,7 +134,7 @@ int isert_post_send(struct isert_conn *isert_conn,
 	struct ib_send_wr *first_ib_wr = &first_wr->send_wr.wr;
 #endif
 	BAD_WR_MODIFIER struct ib_send_wr *bad_wr;
-	int num_posted;
+	int posted = num_wr;
 	int err;
 
 	TRACE_ENTRY();
@@ -143,12 +148,14 @@ int isert_post_send(struct isert_conn *isert_conn,
 
 	err = ib_post_send(isert_conn->qp, first_ib_wr, &bad_wr);
 	if (unlikely(err)) {
-		num_posted = isert_num_send_posted_on_err(first_ib_wr, bad_wr);
+		posted = isert_num_send_posted_on_err(first_ib_wr, bad_wr);
 
 		PRINT_ERROR("conn:%p send posted:%d/%d bad wr_id:0x%llx sz:%d num_sge: %d err:%d",
-			    isert_conn, num_posted, num_wr, bad_wr->wr_id,
+			    isert_conn, posted, num_wr, bad_wr->wr_id,
 			    bad_wr->sg_list->length, bad_wr->num_sge, err);
 	}
+	if (num_posted)
+		*num_posted = posted;
 
 	TRACE_EXIT_RES(err);
 	return err;
