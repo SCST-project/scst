@@ -67,7 +67,10 @@ struct iscsi_cmnd *isert_alloc_scsi_fake_pdu(struct iscsi_conn *iscsi_conn);
 int isert_pdu_tx(struct iscsi_cmnd *iscsi_cmnd);
 
 int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd);
-int isert_send_data_in(struct iscsi_cmnd *iscsi_cmnd, struct iscsi_cmnd *iscsi_rsp);
+int isert_send_data_in(struct iscsi_cmnd *iscsi_cmnd,
+		       struct iscsi_cmnd *iscsi_rsp,
+		       int *num_posted);
+int isert_send_failed_rsp(struct iscsi_cmnd *iscsi_rsp, int num_posted);
 int isert_send_status(struct iscsi_cmnd *rsp);
 
 int isert_close_connection(struct iscsi_conn *iscsi_conn);

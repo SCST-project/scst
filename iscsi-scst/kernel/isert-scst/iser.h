@@ -295,7 +295,7 @@ struct isert_portal *isert_portal_start(const struct sockaddr *sa, size_t addr_l
 int isert_post_recv(struct isert_conn *isert_conn,
 		    struct isert_wr *first_wr, int num_wr);
 int isert_post_send(struct isert_conn *isert_conn,
-		    struct isert_wr *first_wr, int num_wr);
+		    struct isert_wr *first_wr, int num_wr, int *num_posted);
 
 int isert_alloc_conn_resources(struct isert_conn *isert_conn);
 void isert_free_conn_resources(struct isert_conn *isert_conn);
@@ -369,7 +369,9 @@ int isert_prepare_rdma(struct isert_cmnd *isert_pdu,
 int isert_pdu_post_rdma_write(struct isert_conn *isert_conn,
 			      struct isert_cmnd *isert_cmd,
 			      struct isert_cmnd *isert_rsp,
-			      int wr_cnt);
+			      int wr_cnt, int *num_posted);
+int isert_pdu_post_failed_rsp(struct isert_conn *isert_conn,
+			      struct isert_cmnd *isert_rsp, int num_posted);
 int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
 			     struct isert_cmnd *isert_cmd,
 			     int wr_cnt);
