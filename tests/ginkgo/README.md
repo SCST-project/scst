@@ -40,9 +40,48 @@ make ginkgo-test GINKGO_CONFIG=tests/ginkgo/config.local.json
 ```
 
 Use `KDIR=/absolute/kernel/build` for headers elsewhere. Both live targets
-load checkout modules, replacing existing SCST modules only if unconfigured.
+load checkout modules, or [installed modules](#installed-scst), replacing
+existing SCST modules only if unconfigured.
 Successful cleanup unloads SCST modules; standard kernel dependencies and
 runtime directories under `/var/lib/scst` remain.
+
+## Installed SCST
+
+Set `"scst": "installed"` (default `"checkout"`) to test SCST as distribution
+packages or `make install` put it on the host. The suites then never read the
+source tree, so they also run as precompiled binaries on a host without a
+checkout or Go. Install the SCST kernel modules, `iscsi-scstd` and `scstadmin`
+(through `admin_command`); `user` specs also need `fileio_tgt` and the SCST
+development headers and are skipped without them.
+
+- Modules are resolved with `modinfo -n` and loaded with `modprobe`, as kmod
+  finds them for the running kernel, including `weak-updates` links. The
+  file must be under `/lib/modules/<release>/` or `/usr/lib/modules/<release>/`;
+  a vermagic naming another release is logged, not rejected.
+- `iscsi-scstd` is searched on `PATH`, then in `/usr/sbin` and `/usr/local/sbin`.
+- `fileio_tgt` is searched on `PATH`, then in `/usr/local/bin/scst`,
+  `/usr/bin/scst`, `/usr/sbin`, `/usr/local/sbin`, `/usr/bin` and
+  `/usr/local/bin`.
+- Headers come from `/usr/include/scst` or `/usr/local/include/scst`, whichever
+  contains `scst_user.h` first.
+
+`iscsi_daemon` and `fileio_tgt` override the search; a bare name is searched
+on `PATH` only. They are rejected in checkout mode, so a run never mixes
+checkout and installed components. Use `ginkgo-test`; `ginkgo-test-build` is
+rejected.
+
+To run without a checkout, build the suites elsewhere and copy them over:
+
+```sh
+cd tests/ginkgo
+go test -c -o scst-local.test ./suite
+go test -c -o scst-iscsi.test ./iscsi
+# On the target, as root:
+SCST_TEST_CONFIG=/absolute/config.json ./scst-local.test -test.timeout=0 \
+    -test.v -ginkgo.v -ginkgo.label-filter='local && basic'
+```
+
+Run `scst-iscsi.test` the same way with an iSCSI config and `iscsi && basic`.
 
 ## Select tests
 

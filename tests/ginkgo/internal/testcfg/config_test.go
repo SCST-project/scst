@@ -36,38 +36,63 @@ func TestLoadDefaultsAndPaths(t *testing.T) {
 
 func TestRejectMalformedConfiguration(t *testing.T) {
 	for name, input := range map[string]string{
-		"relative block device": `{"io":{"block_device":"sdb"}}`,
-		"unsafe block path":     `{"io":{"block_device":"/dev/sdb,read_only=0"}}`,
-		"zero IO region":        `{"io":{"region_mb":0}}`,
-		"oversized IO region":   `{"io":{"region_mb":1025}}`,
-		"unbounded IO":          `{"io":{"timeout":"2h"}}`,
-		"unknown IO field":      `{"io":{"direct":1}}`,
-		"unknown key":           `{"commmand_timeout":"5s"}`,
-		"trailing object":       `{} {}`,
-		"trailing text":         `{} garbage`,
-		"null":                  `null`,
-		"array":                 `[]`,
-		"empty command":         `{"admin_command":[]}`,
-		"empty argument":        `{"admin_command":["sudo",""]}`,
-		"zero timeout":          `{"command_timeout":"0s"}`,
-		"negative timeout":      `{"cleanup_timeout":"-1s"}`,
-		"missing unit":          `{"suite_timeout":"123"}`,
-		"invalid prefix":        `{"name_prefix":"../../scst"}`,
-		"poll exceeds settle":   `{"poll_interval":"20s","settle_timeout":"2s"}`,
-		"empty reports":         `{"report_dir":""}`,
-		"zero build jobs":       `{"build_jobs":0}`,
-		"negative build jobs":   `{"build_jobs":-2}`,
-		"invalid build limit":   `{"build_timeout":"never"}`,
-		"zero iterations":       `{"stress_iterations":0}`,
-		"too many iterations":   `{"stress_iterations":1001}`,
-		"too few LUNs":          `{"scale_luns":1}`,
-		"too many LUNs":         `{"scale_luns":2049}`,
+		"relative block device":    `{"io":{"block_device":"sdb"}}`,
+		"unsafe block path":        `{"io":{"block_device":"/dev/sdb,read_only=0"}}`,
+		"zero IO region":           `{"io":{"region_mb":0}}`,
+		"oversized IO region":      `{"io":{"region_mb":1025}}`,
+		"unbounded IO":             `{"io":{"timeout":"2h"}}`,
+		"unknown IO field":         `{"io":{"direct":1}}`,
+		"unknown key":              `{"commmand_timeout":"5s"}`,
+		"trailing object":          `{} {}`,
+		"trailing text":            `{} garbage`,
+		"null":                     `null`,
+		"array":                    `[]`,
+		"empty command":            `{"admin_command":[]}`,
+		"empty argument":           `{"admin_command":["sudo",""]}`,
+		"zero timeout":             `{"command_timeout":"0s"}`,
+		"negative timeout":         `{"cleanup_timeout":"-1s"}`,
+		"missing unit":             `{"suite_timeout":"123"}`,
+		"invalid prefix":           `{"name_prefix":"../../scst"}`,
+		"poll exceeds settle":      `{"poll_interval":"20s","settle_timeout":"2s"}`,
+		"empty reports":            `{"report_dir":""}`,
+		"zero build jobs":          `{"build_jobs":0}`,
+		"negative build jobs":      `{"build_jobs":-2}`,
+		"invalid build limit":      `{"build_timeout":"never"}`,
+		"zero iterations":          `{"stress_iterations":0}`,
+		"too many iterations":      `{"stress_iterations":1001}`,
+		"too few LUNs":             `{"scale_luns":1}`,
+		"too many LUNs":            `{"scale_luns":2049}`,
+		"unknown scst mode":        `{"scst":"packaged"}`,
+		"daemon without installed": `{"iscsi_daemon":"/usr/sbin/iscsi-scstd"}`,
+		"fileio without installed": `{"scst":"checkout","fileio_tgt":"/usr/bin/fileio_tgt"}`,
+		"NUL in daemon path":       `{"scst":"installed","iscsi_daemon":"/usr/sbin/a\u0000b"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Load(configFile(t, input)); err == nil {
 				t.Fatal("accepted invalid config")
 			}
 		})
+	}
+}
+
+func TestLoadSCSTModeDefault(t *testing.T) {
+	cfg, err := Load(configFile(t, `{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SCST != SCSTCheckout || cfg.ISCSIDaemon != "" || cfg.FileioTgt != "" {
+		t.Fatalf("unexpected mode defaults: %+v", cfg)
+	}
+}
+
+func TestLoadInstalledPaths(t *testing.T) {
+	path := configFile(t, `{"scst":"installed","iscsi_daemon":"iscsi-scstd","fileio_tgt":"./bin/fileio_tgt"}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ISCSIDaemon != "iscsi-scstd" || cfg.FileioTgt != filepath.Join(filepath.Dir(path), "bin/fileio_tgt") {
+		t.Fatalf("installed paths: %+v", cfg)
 	}
 }
 

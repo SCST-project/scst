@@ -29,6 +29,7 @@ type host struct {
 	keep     string
 	execFail bool
 	listing  string
+	modpath  string
 }
 
 func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admin.Result, error) {
@@ -68,6 +69,13 @@ func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admi
 	case "uname":
 		r.Stdout = "6.12-test\n"
 	case "modinfo":
+		if args[1] == "-n" {
+			r.Stdout = "/lib/modules/6.12-test/extra/scst/" + args[2] + ".ko\n"
+			if h.modpath != "" {
+				r.Stdout = h.modpath
+			}
+			break
+		}
 		switch args[2] {
 		case "vermagic":
 			r.Stdout = "6.12-test SMP mod_unload\n"
@@ -112,6 +120,10 @@ func (h *host) empty(context.Context) error {
 func options() Options {
 	return Options{SourceDir: "/checkout with spaces", Build: true, Jobs: 2,
 		BuildTimeout: 10 * time.Minute, CommandTimeout: 30 * time.Second}
+}
+
+func installedOptions() Options {
+	return Options{Installed: true, CommandTimeout: 30 * time.Second}
 }
 
 func TestBuildAndLoadFromCheckout(t *testing.T) {
@@ -417,5 +429,163 @@ func TestISCSIProfile(t *testing.T) {
 	}
 	if h.modules["iscsi_scst"] || h.modules["scst"] {
 		t.Fatal("iSCSI modules remain loaded")
+	}
+}
+
+func calledWith(calls [][]string, prefix string) bool {
+	for _, args := range calls {
+		command := strings.Join(args, " ")
+		if command == prefix || strings.HasPrefix(command, prefix+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestLoadInstalledModules(t *testing.T) {
+	for _, loaded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already-loaded=%t", loaded), func(t *testing.T) {
+			h := &host{loaded: loaded}
+			progress := new(strings.Builder)
+			if err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, progress); err != nil {
+				t.Fatal(err)
+			}
+			want := [][]string{{"lsmod"}, {"uname", "-r"}}
+			for _, name := range []string{"scst", "scst_vdisk", "scst_user", "scst_local"} {
+				want = append(want, []string{"modinfo", "-n", name}, []string{"modinfo", "-F", "vermagic", name})
+			}
+			want = append(want, []string{"lsmod"},
+				[]string{"mkdir", "-p", "--", "/var/lib/scst/pr", "/var/lib/scst/dif_tags", "/var/lib/scst/vdev_mode_pages"})
+			wantChecks := 0
+			if loaded {
+				want = append(want, []string{"rmmod", "scst_local"}, []string{"rmmod", "scst_user"},
+					[]string{"rmmod", "scst_vdisk"}, []string{"rmmod", "scst"})
+				wantChecks = 2
+			}
+			want = append(want, []string{"modprobe", "--", "scst"}, []string{"modprobe", "--", "scst_vdisk"},
+				[]string{"modprobe", "--", "scst_user"}, []string{"modprobe", "--", "scst_local", "add_default_tgt=0"})
+			if !reflect.DeepEqual(h.calls, want) {
+				t.Fatalf("installed module commands:\ngot  %q\nwant %q", h.calls, want)
+			}
+			if h.checks != wantChecks {
+				t.Fatalf("empty-host checks: got %d, want %d", h.checks, wantChecks)
+			}
+			for _, prefix := range []string{"insmod", "make", "modinfo -F depends"} {
+				if calledWith(h.calls, prefix) {
+					t.Fatalf("installed mode ran %s", prefix)
+				}
+			}
+			if !strings.Contains(progress.String(), "Using installed scst: /lib/modules/6.12-test/extra/scst/scst.ko (vermagic 6.12-test)") ||
+				!strings.Contains(progress.String(), "Loading scst_local (installed)") || strings.Contains(progress.String(), "Note:") {
+				t.Fatalf("unexpected progress:\n%s", progress)
+			}
+		})
+	}
+}
+
+func TestInstalledRejectsBuild(t *testing.T) {
+	h := new(host)
+	opts := installedOptions()
+	opts.Build, opts.Jobs, opts.BuildTimeout = true, 2, time.Minute
+	err := new(Modules).Prepare(context.Background(), opts, h.run, h.empty, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "scst installed") {
+		t.Fatalf("build accepted in installed mode: %v", err)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("accessed host: %q", h.calls)
+	}
+}
+
+func TestInstalledModuleNotFound(t *testing.T) {
+	h := &host{fail: "modinfo -n scst_user"}
+	err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "scst_user") || !strings.Contains(err.Error(), "6.12-test") {
+		t.Fatalf("missing module accepted or not named: %v", err)
+	}
+	if calledWith(h.calls, "modprobe") {
+		t.Fatal("loaded modules after a missing module")
+	}
+}
+
+func TestInstalledModuleOutsideRunningKernel(t *testing.T) {
+	h := &host{modpath: "/lib/modules/6.12-test-debug/extra/scst/scst.ko\n"}
+	err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "6.12-test-debug") {
+		t.Fatalf("module of another kernel accepted: %v", err)
+	}
+	if calledWith(h.calls, "modprobe") {
+		t.Fatal("loaded modules of another kernel")
+	}
+}
+
+func TestInstalledAcceptsUsrLibModules(t *testing.T) {
+	h := &host{modpath: "/usr/lib/modules/6.12-test/extra/scst/scst.ko\n"}
+	if err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstalledVermagicDifferenceIsLogged(t *testing.T) {
+	h := &host{vermagic: "6.12-other SMP mod_unload\n"}
+	progress := new(strings.Builder)
+	if err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, progress); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(progress.String(), "Note: scst vermagic 6.12-other differs from running kernel 6.12-test") {
+		t.Fatalf("vermagic difference not logged:\n%s", progress)
+	}
+}
+
+func TestInstalledISCSIProfile(t *testing.T) {
+	h := new(host)
+	opts := installedOptions()
+	opts.ISCSI = true
+	m := new(Modules)
+	if err := m.Prepare(context.Background(), opts, h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var loads [][]string
+	queries := 0
+	for _, args := range h.calls {
+		if args[0] == "modprobe" {
+			loads = append(loads, args)
+		}
+		if strings.Join(args, " ") == "modinfo -n iscsi_scst" {
+			queries++
+		}
+	}
+	want := [][]string{{"modprobe", "--", "scst"}, {"modprobe", "--", "scst_vdisk"}, {"modprobe", "--", "iscsi_scst"}}
+	if !reflect.DeepEqual(loads, want) || queries != 1 {
+		t.Fatalf("iSCSI profile: loads %q, iscsi_scst queries %d", loads, queries)
+	}
+}
+
+func TestInstalledPartialLoadUnloads(t *testing.T) {
+	h := &host{fail: "modprobe -- scst_user"}
+	m := new(Modules)
+	if err := m.Prepare(context.Background(), installedOptions(), h.run, h.empty, io.Discard); err == nil {
+		t.Fatal("load failure accepted")
+	}
+	h.fail, h.calls = "", nil
+	if err := m.Unload(context.Background(), time.Minute, h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"rmmod", "scst_vdisk"}, {"lsmod"}, {"rmmod", "scst"}, {"lsmod"}}
+	if !reflect.DeepEqual(h.calls, want) {
+		t.Fatalf("partial unload: %q", h.calls)
+	}
+}
+
+// RHEL kmod packages reach other kABI-compatible kernels through weak-updates
+// links into the build kernel's tree. Accept the link path as kmod reports it.
+func TestInstalledAcceptsWeakUpdates(t *testing.T) {
+	h := &host{modpath: "/lib/modules/6.12-test/weak-updates/scst/scst.ko\n", vermagic: "6.12-build SMP mod_unload\n"}
+	progress := new(strings.Builder)
+	if err := new(Modules).Prepare(context.Background(), installedOptions(), h.run, h.empty, progress); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(progress.String(), "Using installed scst: /lib/modules/6.12-test/weak-updates/scst/scst.ko (vermagic 6.12-build)") ||
+		!strings.Contains(progress.String(), "Note: scst vermagic 6.12-build differs from running kernel 6.12-test") {
+		t.Fatalf("weak-updates module not reported:\n%s", progress)
 	}
 }
