@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -30,7 +29,7 @@ var userHookApplied = map[string]*regexp.Regexp{
 	"capacity": regexp.MustCompile(`SCST_TEST_HOOK capacity cdb=0x(25|9e)\n`),
 }
 
-// userDevice starts usr/fileio/fileio_tgt with the fault hook preloaded. One
+// userDevice starts fileio_tgt with the fault hook preloaded. One
 // worker thread without multi-command replies limits handler concurrency;
 // it does not guarantee reuse of a particular cached buffer. Cleanup removes
 // the LUN before stopping the handler, which unregisters the device.
@@ -40,7 +39,7 @@ func (f *fixture) userDevice(ctx SpecContext, action, path, trigger string, dont
 	source, hook := f.file("user_hook.c"), f.file("user_hook.so")
 	Expect(os.WriteFile(source, userHookSource, 0o644)).To(Succeed())
 	r, err := cli.RunProgram(ctx, timeout, "cc", "-shared", "-fPIC", "-O2", "-Wall", "-Werror",
-		"-I"+filepath.Join(sourceDir, "scst/include"), "-o", hook, source, "-ldl")
+		"-I"+components.IncludeDir, "-o", hook, source, "-ldl")
 	Expect(err).NotTo(HaveOccurred(), r.String())
 	Expect(r.ExitCode).To(BeZero(), r.String())
 
@@ -54,7 +53,7 @@ func (f *fixture) userDevice(ctx SpecContext, action, path, trigger string, dont
 	p, err := testhost.StartProcess(log, "env", "LD_PRELOAD="+hook,
 		"SCST_TEST_HOOK_ACTION="+action, "SCST_TEST_HOOK_TRIGGER="+trigger,
 		"SCST_TEST_HOOK_DONTFORK="+dontforkValue,
-		filepath.Join(sourceDir, "usr/fileio/fileio_tgt"), fmt.Sprintf("--block=%d", userBlockSize),
+		components.FileioTgt, fmt.Sprintf("--block=%d", userBlockSize),
 		"--threads=1", "--multi_cmd=0", name, path)
 	if err != nil {
 		Expect(log.Close()).To(Succeed())
@@ -117,6 +116,14 @@ func (f *fixture) stopUserDevice(ctx SpecContext, p *testhost.Process, name stri
 }
 
 var _ = Describe("User-space handler devices", Label("scsi", "user"), func() {
+	BeforeEach(func() {
+		if components.Installed && components.FileioTgt == "" {
+			Skip("scst installed: fileio_tgt not found on PATH or in /usr/local/bin/scst, /usr/bin/scst, /usr/sbin, /usr/local/sbin, /usr/bin, /usr/local/bin; set fileio_tgt")
+		}
+		if components.Installed && components.IncludeDir == "" {
+			Skip("scst installed: scst_user.h not found in /usr/include/scst or /usr/local/include/scst; install the SCST development headers")
+		}
+	})
 	DescribeTable("keep replies, geometry and data intact across a handler fault",
 		func(ctx SpecContext, action string, capacityCDB []byte) {
 			timeout := testcfg.Duration(cfg.CommandTimeout)
