@@ -663,7 +663,8 @@ int isert_pdu_post_failed_rsp(struct isert_conn *isert_conn,
 	/* Sync the header to the device again after the change */
 	isert_pdu_prepare_send(isert_conn, isert_rsp);
 
-	err = isert_post_send(isert_conn, &isert_rsp->wr[0], 1, NULL);
+	err = isert_post_send_after_partial(isert_conn, &isert_rsp->wr[0],
+					    num_posted);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to send failed rsp conn:%p pdu:%p after %d WRs err:%d",
 			    isert_conn, isert_rsp, num_posted, err);
@@ -697,6 +698,12 @@ int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
 					isert_buf->sg, isert_buf->sg_cnt,
 					isert_buf->dma_dir);
 			isert_buf->sg_cnt = 0;
+		} else {
+			/*
+			 * Nothing returns the slots of a partially posted
+			 * RDMA READ chain. The caller disconnects.
+			 */
+			set_bit(ISERT_SQ_SLOTS_LOST, &isert_conn->flags);
 		}
 	}
 

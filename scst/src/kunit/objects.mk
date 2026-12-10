@@ -25,7 +25,8 @@ scst-kunit-iscsi-scst := \
 	kunit/suites/iscsi_tx_test.o
 
 scst-kunit-isert-scst := \
-	kunit/suites/iser_cq_test.o
+	kunit/suites/iser_cq_test.o \
+	kunit/suites/iser_sq_test.o
 
 scst-kunit-qla2x00tgt := \
 	kunit/suites/scst_qla_pool_test.o
