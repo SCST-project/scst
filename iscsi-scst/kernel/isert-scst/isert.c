@@ -168,8 +168,11 @@ static int isert_process_all_writes(struct iscsi_conn *conn)
 		if (unlikely(isert_pdu_tx(cmnd))) {
 			/*
 			 * Nothing was posted, so no completion will release
-			 * cmnd. Mirrors the release in isert_pdu_sent().
+			 * cmnd, and the initiator will never receive it.
+			 * Close the connection, then release cmnd as
+			 * isert_pdu_sent() would.
 			 */
+			mark_conn_closed(conn);
 			if (likely(cmnd->parent_req))
 				isert_rsp_release(cmnd);
 		}
@@ -323,7 +326,12 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 					 conn, rsp);
 		}
 	} else if (unlikely(err)) {
-		/* Nothing was posted, so no completion will release rsp */
+		/*
+		 * Nothing was posted, so no completion will release rsp, and
+		 * the initiator will never receive it. Close the connection,
+		 * then release rsp.
+		 */
+		mark_conn_closed(conn);
 		isert_rsp_release(rsp);
 	}
 
