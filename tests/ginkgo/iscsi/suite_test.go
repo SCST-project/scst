@@ -98,12 +98,19 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(r.Stdout).To(MatchRegexp(`(?m)^iscsi_tcp\s`), "load iscsi_tcp on the initiator before running")
 
 	modules := new(testhost.Modules)
-	source := os.Getenv("SCST_TEST_SOURCE_DIR")
-	if source == "" {
-		source = must(filepath.Abs("../../.."))
+	// Installed mode takes everything from the host, not the source tree.
+	installed := cfg.SCST == testcfg.SCSTInstalled
+	var source string
+	if !installed {
+		source = os.Getenv("SCST_TEST_SOURCE_DIR")
+		if source == "" {
+			source = must(filepath.Abs("../../.."))
+		}
 	}
+	components := testhost.ResolveComponents(cfg, source)
+	Expect(components.ISCSIDaemon).NotTo(BeEmpty(), "scst installed: iscsi-scstd not found on PATH, /usr/sbin or /usr/local/sbin; set iscsi_daemon")
 	err = modules.Prepare(ctx, testhost.Options{
-		SourceDir: source, KernelDir: os.Getenv("SCST_TEST_KDIR"), ISCSI: true,
+		Installed: installed, SourceDir: source, KernelDir: os.Getenv("SCST_TEST_KDIR"), ISCSI: true,
 		Build: os.Getenv("SCST_TEST_BUILD") == "1", Jobs: cfg.BuildJobs,
 		BuildTimeout: testcfg.Duration(cfg.BuildTimeout), CommandTimeout: testcfg.Duration(cfg.CommandTimeout),
 	}, cli.RunProgram, beforeReplace, GinkgoWriter)
@@ -126,8 +133,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	config := filepath.Join(artifactDir, "iscsi-scstd.conf")
 	Expect(os.WriteFile(config, nil, 0600)).To(Succeed())
 	log := journal("iscsi-scstd.log")
-	fmt.Fprintf(GinkgoWriter, "Starting checkout iscsi-scstd on %s\n", portal())
-	daemon, err = testhost.StartProcess(log, filepath.Join(source, "iscsi-scst/usr/iscsi-scstd"),
+	fmt.Fprintf(GinkgoWriter, "Starting %s iscsi-scstd on %s\n", cfg.SCST, portal())
+	daemon, err = testhost.StartProcess(log, components.ISCSIDaemon,
 		"-f", "-d", "1", "-c", config, "-a", cfg.ISCSI.TargetAddress, "-p", strconv.Itoa(cfg.ISCSI.Port))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(os.WriteFile(filepath.Join(artifactDir, "iscsi-scstd.pid"), []byte(fmt.Sprintln(daemon.PID())), 0600)).To(Succeed())
