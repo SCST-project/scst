@@ -15,7 +15,11 @@ import (
 
 type RunProgram func(context.Context, time.Duration, ...string) (admin.Result, error)
 
+// Options select the modules Prepare loads. With Installed, the modules
+// installed for the running kernel are loaded through kmod; SourceDir and
+// KernelDir are not used and Build is rejected.
 type Options struct {
+	Installed      bool
 	SourceDir      string
 	KernelDir      string
 	Build          bool
@@ -27,20 +31,26 @@ type Options struct {
 
 var moduleName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 
-// Modules tracks only the checkout modules successfully loaded by Prepare.
+// Modules tracks only the SCST modules successfully loaded by Prepare.
 type Modules struct {
 	loaded []string
 }
 
-// Prepare loads checkout modules under the suite's host lock and root checks.
-// Build controls compilation only; module preparation is always performed.
+// Prepare loads checkout or installed modules under the suite's host lock and
+// root checks. Build controls compilation of the checkout only; module
+// preparation is always performed. Installed modules are taken as kmod
+// resolves them for the running kernel, which includes weak-updates links,
+// so their vermagic is reported but need not match the running kernel.
 // CheckEmpty must inspect SCST through scstadmin and reject nonempty state.
 // Existing modules remain loaded on build failure. No forced unload is used.
 func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, checkEmpty func(context.Context) error, progress io.Writer) error {
 	if len(m.loaded) != 0 {
 		return fmt.Errorf("checkout modules have not been unloaded")
 	}
-	if !filepath.IsAbs(opts.SourceDir) || opts.CommandTimeout <= 0 ||
+	if opts.Installed && opts.Build {
+		return fmt.Errorf("ginkgo-test-build builds the checkout and cannot be used with scst installed")
+	}
+	if !opts.Installed && !filepath.IsAbs(opts.SourceDir) || opts.CommandTimeout <= 0 ||
 		opts.Build && (opts.Jobs < 1 || opts.BuildTimeout <= 0) {
 		return fmt.Errorf("invalid module preparation options")
 	}
@@ -95,38 +105,45 @@ func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, che
 		modules = append(modules[:2], struct{ name, path string }{"iscsi_scst", "iscsi-scst/kernel/iscsi-scst.ko"})
 	}
 	dependencies := make([][]string, len(modules))
-	for i, m := range modules {
-		path := filepath.Join(opts.SourceDir, m.path)
-		vermagic, err := command(opts.CommandTimeout, "modinfo", "-F", "vermagic", path)
-		if err != nil {
-			if !opts.Build {
-				return fmt.Errorf("cannot inspect %s; use ginkgo-test-build if modules have not been built: %w", path, err)
-			}
+	if opts.Installed {
+		// kmod resolves the dependencies of installed modules.
+		if err := inspectInstalled(command, opts.CommandTimeout, release, modules, progress); err != nil {
 			return err
 		}
-		fields := strings.Fields(vermagic)
-		if len(fields) == 0 || fields[0] != release {
-			return fmt.Errorf("%s was not built for running kernel %s: vermagic=%q", path, release, vermagic)
-		}
-		deps, err := command(opts.CommandTimeout, "modinfo", "-F", "depends", path)
-		if err != nil {
-			return err
-		}
-		if deps == "" {
-			continue
-		}
-		for _, dep := range strings.Split(deps, ",") {
-			if !moduleName.MatchString(dep) {
-				return fmt.Errorf("invalid dependency %q for %s", dep, path)
+	} else {
+		for i, m := range modules {
+			path := filepath.Join(opts.SourceDir, m.path)
+			vermagic, err := command(opts.CommandTimeout, "modinfo", "-F", "vermagic", path)
+			if err != nil {
+				if !opts.Build {
+					return fmt.Errorf("cannot inspect %s; use ginkgo-test-build if modules have not been built: %w", path, err)
+				}
+				return err
 			}
-			if dep == "scst" {
-				// Supplied by this checkout below.
+			fields := strings.Fields(vermagic)
+			if len(fields) == 0 || fields[0] != release {
+				return fmt.Errorf("%s was not built for running kernel %s: vermagic=%q", path, release, vermagic)
+			}
+			deps, err := command(opts.CommandTimeout, "modinfo", "-F", "depends", path)
+			if err != nil {
+				return err
+			}
+			if deps == "" {
 				continue
 			}
-			if strings.HasPrefix(dep, "scst_") {
-				return fmt.Errorf("unexpected SCST dependency %q", dep)
+			for _, dep := range strings.Split(deps, ",") {
+				if !moduleName.MatchString(dep) {
+					return fmt.Errorf("invalid dependency %q for %s", dep, path)
+				}
+				if dep == "scst" {
+					// Supplied by this checkout below.
+					continue
+				}
+				if strings.HasPrefix(dep, "scst_") {
+					return fmt.Errorf("unexpected SCST dependency %q", dep)
+				}
+				dependencies[i] = append(dependencies[i], dep)
 			}
-			dependencies[i] = append(dependencies[i], dep)
 		}
 	}
 	// Recheck before unload: a different manager may have changed the host.
@@ -160,8 +177,14 @@ func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, che
 				return err
 			}
 		}
-		fmt.Fprintf(progress, "Loading %s from checkout\n", module.name)
-		args := []string{"insmod", filepath.Join(opts.SourceDir, module.path)}
+		var args []string
+		if opts.Installed {
+			fmt.Fprintf(progress, "Loading %s (installed)\n", module.name)
+			args = []string{"modprobe", "--", module.name}
+		} else {
+			fmt.Fprintf(progress, "Loading %s from checkout\n", module.name)
+			args = []string{"insmod", filepath.Join(opts.SourceDir, module.path)}
+		}
 		if module.name == "scst_local" {
 			args = append(args, "add_default_tgt=0")
 		}
@@ -169,6 +192,36 @@ func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, che
 			return err
 		}
 		m.loaded = append(m.loaded, module.name)
+	}
+	return nil
+}
+
+// inspectInstalled requires each module to resolve to a file in the running
+// kernel's module tree. It only reports the vermagic: distribution kmod
+// packages are loaded on kABI-compatible kernels through weak-updates.
+func inspectInstalled(command func(time.Duration, ...string) (string, error), timeout time.Duration,
+	release string, modules []struct{ name, path string }, progress io.Writer) error {
+	for _, m := range modules {
+		path, err := command(timeout, "modinfo", "-n", m.name)
+		if err != nil {
+			return fmt.Errorf("installed module %s not found for running kernel %s: %w", m.name, release, err)
+		}
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path ||
+			!strings.HasPrefix(path, "/lib/modules/"+release+"/") && !strings.HasPrefix(path, "/usr/lib/modules/"+release+"/") {
+			return fmt.Errorf("installed module %s resolves to %q, outside the module tree of running kernel %s", m.name, path, release)
+		}
+		vermagic, err := command(timeout, "modinfo", "-F", "vermagic", m.name)
+		if err != nil {
+			return err
+		}
+		fields := strings.Fields(vermagic)
+		if len(fields) == 0 {
+			return fmt.Errorf("installed module %s has no vermagic", m.name)
+		}
+		fmt.Fprintf(progress, "Using installed %s: %s (vermagic %s)\n", m.name, path, fields[0])
+		if fields[0] != release {
+			fmt.Fprintf(progress, "Note: %s vermagic %s differs from running kernel %s\n", m.name, fields[0], release)
+		}
 	}
 	return nil
 }
