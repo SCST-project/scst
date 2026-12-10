@@ -205,6 +205,7 @@ void isert_wr_set_fields(struct isert_wr *wr,
 	wr->conn = isert_conn;
 	wr->pdu = pdu;
 	wr->isert_dev = isert_dev;
+	wr->sq_slots = 0;
 }
 
 int isert_wr_init(struct isert_wr *wr,
