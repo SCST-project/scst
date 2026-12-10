@@ -272,6 +272,7 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 {
 	struct iscsi_cmnd *rsp;
 	struct iscsi_conn *conn;
+	int num_posted = 0;
 	int err;
 
 	TRACE_ENTRY();
@@ -297,10 +298,31 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 
 	conn_get(conn);
 	if (status != SAM_STAT_CHECK_CONDITION)
-		err = isert_send_data_in(req, rsp);
+		err = isert_send_data_in(req, rsp, &num_posted);
 	else
 		err = isert_pdu_tx(rsp);
-	if (unlikely(err)) {
+	if (unlikely(err && num_posted)) {
+		/*
+		 * Some RDMA WRITEs were posted but not the SEND. rsp must not
+		 * be released here, or req's buffer could be unmapped and
+		 * reused while the posted WRITEs still use it. Close the
+		 * connection, then post the SEND on its own, as a failure, so
+		 * that its completion releases rsp. Close first, since that
+		 * completion can drop the last connection reference.
+		 */
+		PRINT_ERROR("conn:%p rsp:%p data partially posted (%d WRs), closing connection",
+			    conn, rsp, num_posted);
+		mark_conn_closed(conn);
+		if (unlikely(isert_send_failed_rsp(rsp, num_posted))) {
+			/*
+			 * No completion will release rsp. This is the one case
+			 * that leaks: the references are kept, and the
+			 * connection close blocks on them.
+			 */
+			PRINT_CRIT_ERROR("conn:%p rsp:%p failed rsp not posted, leaking rsp",
+					 conn, rsp);
+		}
+	} else if (unlikely(err)) {
 		/* Nothing was posted, so no completion will release rsp */
 		isert_rsp_release(rsp);
 	}
