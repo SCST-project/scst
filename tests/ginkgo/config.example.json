@@ -1,5 +1,6 @@
 {
   "admin_command": ["scstadmin"],
+  "scst": "checkout",
   "disposable_host": false,
   "name_prefix": "scsttest",
   "report_dir": "results",
