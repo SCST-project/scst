@@ -155,6 +155,26 @@ static void isert_rsp_release(struct iscsi_cmnd *rsp)
 	conn_put(conn);
 }
 
+/*
+ * Record that a response did not reach the initiator, as the TCP transport
+ * does when sending fails, so that SCST can requeue an undelivered Unit
+ * Attention or AEN. Must be called before the response is released, since
+ * that can complete the parent.
+ */
+static void isert_rsp_delivery_failed(struct iscsi_cmnd *rsp)
+{
+	struct iscsi_cmnd *req = rsp->parent_req;
+
+	if (req->scst_state == ISCSI_CMD_STATE_AEN) {
+		if (req->scst_aen)
+			scst_set_aen_delivery_status(req->scst_aen,
+						     SCST_AEN_RES_FAILED);
+	} else if (req->scst_cmd) {
+		scst_set_delivery_status(req->scst_cmd,
+					 SCST_CMD_DELIVERY_FAILED);
+	}
+}
+
 static int isert_process_all_writes(struct iscsi_conn *conn)
 {
 	struct iscsi_cmnd *cmnd;
@@ -168,10 +188,15 @@ static int isert_process_all_writes(struct iscsi_conn *conn)
 		if (unlikely(isert_pdu_tx(cmnd))) {
 			/*
 			 * Nothing was posted, so no completion will release
-			 * cmnd. Mirrors the release in isert_pdu_sent().
+			 * cmnd, and the initiator will never receive it.
+			 * Close the connection, then release cmnd as
+			 * isert_pdu_sent() would.
 			 */
-			if (likely(cmnd->parent_req))
+			mark_conn_closed(conn);
+			if (likely(cmnd->parent_req)) {
+				isert_rsp_delivery_failed(cmnd);
 				isert_rsp_release(cmnd);
+			}
 		}
 	}
 
@@ -312,6 +337,7 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 		 */
 		PRINT_ERROR("conn:%p rsp:%p data partially posted (%d WRs), closing connection",
 			    conn, rsp, num_posted);
+		isert_rsp_delivery_failed(rsp);
 		mark_conn_closed(conn);
 		if (unlikely(isert_send_failed_rsp(rsp, num_posted))) {
 			/*
@@ -323,7 +349,13 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 					 conn, rsp);
 		}
 	} else if (unlikely(err)) {
-		/* Nothing was posted, so no completion will release rsp */
+		/*
+		 * Nothing was posted, so no completion will release rsp, and
+		 * the initiator will never receive it. Close the connection,
+		 * then release rsp.
+		 */
+		mark_conn_closed(conn);
+		isert_rsp_delivery_failed(rsp);
 		isert_rsp_release(rsp);
 	}
 
@@ -430,6 +462,7 @@ void isert_pdu_err(struct iscsi_cmnd *pdu)
 		return;
 
 	if (pdu->parent_req) {
+		isert_rsp_delivery_failed(pdu);
 		isert_rsp_release(pdu);
 	} else {
 		/*
