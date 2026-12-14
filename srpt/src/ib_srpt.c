@@ -2972,7 +2972,7 @@ static int srpt_rdma_cm_req_recv(struct rdma_cm_id *cm_id,
 	memcpy(req.target_port_id, req_rdma->target_port_id, 16);
 	req.imm_data_offset	= req_rdma->imm_data_offset;
 
-	inet_ntop(&cm_id->route.addr.src_addr, src_addr, sizeof(src_addr));
+	inet_ntop(&cm_id->route.addr.dst_addr, src_addr, sizeof(src_addr));
 
 	return srpt_cm_req_recv(sdev, NULL, cm_id, cm_id->port_num,
 				path_rec ? path_rec->pkey : 0, &req, src_addr);
