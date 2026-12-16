@@ -400,6 +400,7 @@ int isert_pdu_rx(struct iscsi_cmnd *cmnd)
 {
 	int res = 0;
 	scst_data_direction dir;
+	int num_posted = 0;
 
 	TRACE_ENTRY();
 
@@ -425,10 +426,19 @@ int isert_pdu_rx(struct iscsi_cmnd *cmnd)
 
 	if (dir & SCST_DATA_WRITE) {
 		res = iscsi_cmnd_set_write_buf(cmnd);
-		if (unlikely(res))
-			goto out;
-		res = isert_request_data_out(cmnd);
-		cmnd->r2t_len_to_receive = 0;
+		if (likely(!res))
+			res = isert_request_data_out(cmnd, &num_posted);
+		/*
+		 * If no RDMA READ was posted, no completion will release
+		 * cmnd, and the caller disconnects. Leave cmnd waiting for
+		 * data, as if one byte were still expected, so that
+		 * conn_abort() fails it with iscsi_fail_data_waiting_cmnd()
+		 * when the connection closes, as for the TCP transport.
+		 */
+		if (unlikely(res && num_posted == 0))
+			cmnd->r2t_len_to_receive = 1;
+		else
+			cmnd->r2t_len_to_receive = 0;
 		cmnd->r2t_len_to_send = 0;
 		cmnd->outstanding_r2t = 0;
 	} else {

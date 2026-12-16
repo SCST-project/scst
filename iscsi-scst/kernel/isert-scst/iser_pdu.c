@@ -671,17 +671,31 @@ int isert_pdu_post_failed_rsp(struct isert_conn *isert_conn,
 	return err;
 }
 
+/*
+ * Posts the RDMA READs of @isert_cmd and sets *@num_posted to the number of
+ * WRs posted. If none was posted, no completion will unmap the buffer, so it
+ * is unmapped here.
+ */
 int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
-			     struct isert_cmnd *isert_cmd, int wr_cnt)
+			     struct isert_cmnd *isert_cmd, int wr_cnt,
+			     int *num_posted)
 {
+	struct isert_buf *isert_buf = &isert_cmd->rdma_buf;
 	int err;
 
 	TRACE_ENTRY();
 
-	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt, NULL);
+	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt,
+			      num_posted);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to send pdu conn:%p pdu:%p err:%d",
 			    isert_conn, isert_cmd, err);
+		if (*num_posted == 0) {
+			ib_dma_unmap_sg(isert_conn->isert_dev->ib_dev,
+					isert_buf->sg, isert_buf->sg_cnt,
+					isert_buf->dma_dir);
+			isert_buf->sg_cnt = 0;
+		}
 	}
 
 	TRACE_EXIT_RES(err);
