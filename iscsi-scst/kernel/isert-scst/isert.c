@@ -142,6 +142,19 @@ static void isert_update_len_sn(struct iscsi_cmnd *cmnd)
 	TRACE_EXIT();
 }
 
+/*
+ * Drop the references held by a posted response: its own and the connection
+ * reference taken before posting it. Called once per posted response, from
+ * its send completion, or by the poster if nothing was posted.
+ */
+static void isert_rsp_release(struct iscsi_cmnd *rsp)
+{
+	struct iscsi_conn *conn = rsp->conn;
+
+	rsp_cmnd_release(rsp);
+	conn_put(conn);
+}
+
 static int isert_process_all_writes(struct iscsi_conn *conn)
 {
 	struct iscsi_cmnd *cmnd;
@@ -157,10 +170,8 @@ static int isert_process_all_writes(struct iscsi_conn *conn)
 			 * Nothing was posted, so no completion will release
 			 * cmnd. Mirrors the release in isert_pdu_sent().
 			 */
-			if (likely(cmnd->parent_req)) {
-				rsp_cmnd_release(cmnd);
-				conn_put(conn);
-			}
+			if (likely(cmnd->parent_req))
+				isert_rsp_release(cmnd);
 		}
 	}
 
@@ -291,8 +302,7 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 		err = isert_pdu_tx(rsp);
 	if (unlikely(err)) {
 		/* Nothing was posted, so no completion will release rsp */
-		rsp_cmnd_release(rsp);
-		conn_put(conn);
+		isert_rsp_release(rsp);
 	}
 
 	TRACE_EXIT();
@@ -392,14 +402,13 @@ int isert_data_out_ready(struct iscsi_cmnd *cmnd)
 
 void isert_pdu_err(struct iscsi_cmnd *pdu)
 {
-	struct iscsi_conn *conn = pdu->conn;
+	const struct iscsi_conn *conn = pdu->conn;
 
 	if (!conn->session) /* we are still in login phase */
 		return;
 
 	if (pdu->parent_req) {
-		rsp_cmnd_release(pdu);
-		conn_put(conn);
+		isert_rsp_release(pdu);
 	} else {
 		/*
 		 * we will get multiple pdu errors
@@ -435,10 +444,8 @@ int isert_pdu_sent(struct iscsi_cmnd *pdu)
 	}
 
 	/* we may get NULL parent req for login response */
-	if (likely(pdu->parent_req)) {
-		rsp_cmnd_release(pdu);
-		conn_put(conn);
-	}
+	if (likely(pdu->parent_req))
+		isert_rsp_release(pdu);
 
 	TRACE_EXIT_RES(res);
 	return res;
