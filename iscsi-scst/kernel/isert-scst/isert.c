@@ -49,6 +49,7 @@
 #include "isert.h"
 #include "iser.h"
 #include "iser_datamover.h"
+#include "isert_test.h"
 
 #if defined(CONFIG_SCST_DEBUG) || defined(CONFIG_SCST_TRACING)
 unsigned long isert_trace_flag = ISERT_DEFAULT_LOG_FLAGS;
@@ -464,6 +465,18 @@ int isert_data_out_ready(struct iscsi_cmnd *cmnd)
 	return res;
 }
 
+/*
+ * Force-release a request whose RDMA READs failed. A separate function, so
+ * that KUnit can stub it.
+ */
+SCST_KUNIT_VISIBLE
+void isert_req_release_force(struct iscsi_cmnd *req)
+{
+	SCST_KUNIT_REDIRECT(isert_req_release_force, req);
+
+	req_cmnd_release_force(req);
+}
+
 void isert_pdu_err(struct iscsi_cmnd *pdu)
 {
 	const struct iscsi_conn *conn = pdu->conn;
@@ -476,11 +489,16 @@ void isert_pdu_err(struct iscsi_cmnd *pdu)
 		isert_rsp_release(pdu);
 	} else {
 		/*
-		 * we will get multiple pdu errors
-		 * for same PDU with multiple RDMAs case
+		 * A flushed RDMA READ chain gives an error completion for
+		 * every posted READ, all for the same request. Force-release
+		 * it on the first one only. If the request is still alive
+		 * after that, a second req_cmnd_release_force() would put a
+		 * reference nobody took. All completions of a connection are
+		 * handled by one CQ work item, so no lock is needed, and both
+		 * flags are cleared when the PDU is reused.
 		 */
-		if (pdu->on_write_timeout_list)
-			req_cmnd_release_force(pdu);
+		if (pdu->on_write_timeout_list && !pdu->force_release_done)
+			isert_req_release_force(pdu);
 	}
 }
 
