@@ -374,7 +374,7 @@ int isert_pdu_post_failed_rsp(struct isert_conn *isert_conn,
 			      struct isert_cmnd *isert_rsp, int num_posted);
 int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
 			     struct isert_cmnd *isert_cmd,
-			     int wr_cnt);
+			     int wr_cnt, int *num_posted);
 
 void isert_pdu_free(struct isert_cmnd *pdu);
 int isert_rx_pdu_done(struct isert_cmnd *pdu);
