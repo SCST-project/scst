@@ -243,7 +243,12 @@ int isert_pdu_tx(struct iscsi_cmnd *iscsi_cmnd)
 	return err;
 }
 
-int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd)
+/*
+ * Posts the RDMA READs fetching the data of @iscsi_cmnd. *@num_posted is set
+ * to the number of WRs posted, which is 0 if preparing or posting failed
+ * before any WR was posted.
+ */
+int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd, int *num_posted)
 {
 	struct isert_cmnd *isert_cmnd = container_of(iscsi_cmnd,
 						    struct isert_cmnd, iscsi);
@@ -251,11 +256,12 @@ int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd)
 						struct isert_conn, iscsi);
 	int ret;
 
+	*num_posted = 0;
 	ret = isert_prepare_rdma(isert_cmnd, isert_conn, ISER_WR_RDMA_READ);
 	if (unlikely(ret < 0))
 		return ret;
 
-	ret = isert_pdu_post_rdma_read(isert_conn, isert_cmnd, ret);
+	ret = isert_pdu_post_rdma_read(isert_conn, isert_cmnd, ret, num_posted);
 
 	return ret;
 }
