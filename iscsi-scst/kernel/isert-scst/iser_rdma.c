@@ -283,6 +283,37 @@ int isert_post_send_after_partial(struct isert_conn *isert_conn,
 	return err;
 }
 
+/*
+ * Post a zero-length marker after isert_post_send() posted only @num_posted
+ * WRs of an RDMA READ chain. @wr is the chain's last WR, which was not posted
+ * and is signaled. Send WRs complete in order, so the marker's completion,
+ * successful or flushed, means the posted READs are done, and it is handled
+ * like a failed READ. The connection must be disconnected first, so that the
+ * marker is flushed rather than sent.
+ */
+int isert_post_read_marker(struct isert_conn *isert_conn,
+			   struct isert_wr *wr, int num_posted)
+{
+#ifdef USE_PRE_440_WR_STRUCTURE
+	struct ib_send_wr *ib_wr = &wr->send_wr;
+
+	ib_wr->wr.rdma.remote_addr = 0;
+	ib_wr->wr.rdma.rkey = 0;
+#else
+	struct ib_send_wr *ib_wr = &wr->send_wr.wr;
+
+	wr->send_wr.remote_addr = 0;
+	wr->send_wr.rkey = 0;
+#endif
+	wr->wr_op = ISER_WR_RDMA_READ_MARKER;
+	ib_wr->opcode = IB_WR_RDMA_WRITE;
+	ib_wr->send_flags = IB_SEND_SIGNALED;
+	ib_wr->num_sge = 0;
+	ib_wr->next = NULL;
+
+	return isert_post_send_after_partial(isert_conn, wr, num_posted);
+}
+
 static void isert_post_drain_sq(struct isert_conn *isert_conn)
 {
 	BAD_WR_MODIFIER struct ib_send_wr *bad_wr;
@@ -590,6 +621,29 @@ static void isert_rdma_wr_completion_handler(struct isert_wr *wr)
 	isert_buf->sg_cnt = 0;
 }
 
+/*
+ * Unmap the buffer of a request whose RDMA READs failed and release the
+ * request. Also used for the marker posted after a partially posted READ
+ * chain, whose buffer was only partly filled, so the command must not be
+ * restarted.
+ */
+SCST_KUNIT_VISIBLE
+void isert_rdma_rd_failed(struct isert_wr *wr)
+{
+	struct isert_buf *isert_buf = wr->buf;
+	struct isert_cmnd *isert_pdu = wr->pdu;
+
+	SCST_KUNIT_REDIRECT(isert_rdma_rd_failed, wr);
+
+	if (isert_buf->sg_cnt != 0) {
+		ib_dma_unmap_sg(wr->isert_dev->ib_dev, isert_buf->sg,
+				isert_buf->sg_cnt, isert_buf->dma_dir);
+		isert_buf->sg_cnt = 0;
+	}
+	if (!isert_pdu->is_fake_rx)
+		isert_pdu_err(&isert_pdu->iscsi);
+}
+
 SCST_KUNIT_VISIBLE
 void isert_handle_wc(struct ib_wc *wc)
 {
@@ -621,6 +675,10 @@ void isert_handle_wc(struct ib_wc *wc)
 		break;
 	case ISER_WR_RDMA_READ:
 		isert_rdma_rd_completion_handler(wr);
+		break;
+	case ISER_WR_RDMA_READ_MARKER:
+		/* Never restart the command: its data arrived only in part */
+		isert_rdma_rd_failed(wr);
 		break;
 	default:
 		isert_conn = wr->conn;
@@ -841,13 +899,8 @@ void isert_handle_wc_error(struct ib_wc *wc)
 		}
 		break;
 	case ISER_WR_RDMA_READ:
-		if (isert_buf->sg_cnt != 0) {
-			ib_dma_unmap_sg(ib_dev, isert_buf->sg,
-					isert_buf->sg_cnt, isert_buf->dma_dir);
-			isert_buf->sg_cnt = 0;
-		}
-		if (!isert_pdu->is_fake_rx)
-			isert_pdu_err(&isert_pdu->iscsi);
+	case ISER_WR_RDMA_READ_MARKER:
+		isert_rdma_rd_failed(wr);
 		break;
 	case ISER_WR_RECV:
 		/* this should be the Flush, no task has been created yet */

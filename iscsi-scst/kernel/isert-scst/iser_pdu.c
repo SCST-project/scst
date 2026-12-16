@@ -698,10 +698,21 @@ int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
 			isert_buf->sg_cnt = 0;
 		} else {
 			/*
-			 * Nothing returns the slots of a partially posted
-			 * RDMA READ chain. The caller disconnects.
+			 * The signaled last READ was not posted, so no
+			 * completion may arrive for the posted ones, and
+			 * nothing would release the request. Disconnect, which
+			 * puts the QP in the error state, then post a marker
+			 * whose completion releases the request once the
+			 * posted READs are done. This runs in the CQ work
+			 * item, so that completion is handled only after the
+			 * caller is done with the request.
 			 */
-			set_bit(ISERT_SQ_SLOTS_LOST, &isert_conn->flags);
+			isert_conn_disconnect(isert_conn);
+			if (unlikely(isert_post_read_marker(isert_conn,
+							    &isert_cmd->wr[wr_cnt - 1],
+							    *num_posted)))
+				PRINT_CRIT_ERROR("conn:%p pdu:%p READs partially posted and marker not posted: the request is released only if a posted READ is flushed, otherwise the connection close blocks on it",
+						 isert_conn, isert_cmd);
 		}
 	}
 

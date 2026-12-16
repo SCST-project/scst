@@ -80,6 +80,12 @@ enum isert_wr_op {
 	ISER_WR_SEND,
 	ISER_WR_RDMA_WRITE,
 	ISER_WR_RDMA_READ,
+	/*
+	 * Zero-length WR posted after a partially posted RDMA READ chain. Its
+	 * completion means the posted READs are done, and it is handled like
+	 * a failed READ, successful or not.
+	 */
+	ISER_WR_RDMA_READ_MARKER,
 };
 
 struct isert_device;
@@ -316,6 +322,8 @@ int isert_post_send(struct isert_conn *isert_conn,
 		    struct isert_wr *first_wr, int num_wr, int *num_posted);
 int isert_post_send_after_partial(struct isert_conn *isert_conn,
 				  struct isert_wr *wr, int num_posted);
+int isert_post_read_marker(struct isert_conn *isert_conn,
+			   struct isert_wr *wr, int num_posted);
 
 int isert_alloc_conn_resources(struct isert_conn *isert_conn);
 void isert_free_conn_resources(struct isert_conn *isert_conn);

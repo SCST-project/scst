@@ -20,6 +20,7 @@ void isert_handle_wc(struct ib_wc *wc);
 void isert_handle_wc_error(struct ib_wc *wc);
 bool isert_sq_reserve(struct isert_conn *isert_conn, int num_wr);
 void isert_sq_complete(struct isert_wr *wr);
+void isert_rdma_rd_failed(struct isert_wr *wr);
 
 #endif /* SCST_KUNIT_ENABLED */
 #endif /* SCST_ISER_RDMA_TEST_H */
