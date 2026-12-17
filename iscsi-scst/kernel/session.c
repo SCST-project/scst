@@ -84,9 +84,27 @@ static int iscsi_session_alloc(struct iscsi_target *target, struct iscsi_kern_se
 	}
 
 	if (!session->sess_params.rdma_extensions) {
-		err = iscsi_threads_pool_get((bool)scst_get_acg_tgt_priv(session->scst_sess->acg),
-					     &session->scst_sess->acg->acg_cpu_mask,
-					     &session->sess_thr_pool);
+		cpumask_var_t cpu_mask;
+		bool dedicated;
+
+		if (!alloc_cpumask_var(&cpu_mask, GFP_KERNEL)) {
+			err = -ENOMEM;
+			goto err_unreg;
+		}
+
+		/*
+		 * The session is already on tgt->sess_list, so an ACG change can
+		 * reassign it now. Reassignment runs under scst_mutex and clears
+		 * sess->acg while it rebuilds the LUN list, so read the ACG under
+		 * scst_mutex and pass copies to the thread pool code.
+		 */
+		mutex_lock(&scst_mutex);
+		dedicated = scst_get_acg_tgt_priv(session->scst_sess->acg);
+		cpumask_copy(cpu_mask, &session->scst_sess->acg->acg_cpu_mask);
+		mutex_unlock(&scst_mutex);
+
+		err = iscsi_threads_pool_get(dedicated, cpu_mask, &session->sess_thr_pool);
+		free_cpumask_var(cpu_mask);
 		if (err != 0)
 			goto err_unreg;
 	}
