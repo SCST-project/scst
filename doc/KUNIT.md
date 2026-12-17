@@ -82,6 +82,10 @@ require separate integration tests.
 completion ordering inside `isert-scst.ko` using private RDMA fixtures.
 No RDMA device is needed. Detecting out-of-bounds pointer formation on a
 negative poll result additionally requires kernel `CONFIG_UBSAN_BOUNDS=y`.
+`ISER` also selects `scst-ISER-sq`, which tests send queue slot accounting,
+and `scst-ISER-rd`, which tests that a request whose RDMA READs fail is
+force-released once, and the marker posted after a partially posted RDMA READ
+chain.
 
 `QLA` selects `scst-QLA-pool`, which tests the SCST-owned command/tag helpers inside
 `qla2x00tgt.ko`. The build and runner include its matching `qla2xxx_scst.ko`

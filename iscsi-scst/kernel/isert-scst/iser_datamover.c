@@ -164,6 +164,12 @@ void isert_release_tx_pdu(struct iscsi_cmnd *iscsi_pdu)
 						struct isert_conn, iscsi);
 
 	isert_tx_pdu_init_iscsi(isert_pdu);
+	/*
+	 * Keep pool PDUs pointing at their connection, like
+	 * isert_reinit_rx_pdu() does, so a late error completion
+	 * finds valid state instead of a NULL conn.
+	 */
+	iscsi_pdu->conn = &isert_conn->iscsi;
 
 	spin_lock(&isert_conn->tx_lock);
 	list_move(&isert_pdu->pool_node, &isert_conn->tx_free_list);
@@ -237,7 +243,12 @@ int isert_pdu_tx(struct iscsi_cmnd *iscsi_cmnd)
 	return err;
 }
 
-int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd)
+/*
+ * Posts the RDMA READs fetching the data of @iscsi_cmnd. *@num_posted is set
+ * to the number of WRs posted, which is 0 if preparing or posting failed
+ * before any WR was posted.
+ */
+int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd, int *num_posted)
 {
 	struct isert_cmnd *isert_cmnd = container_of(iscsi_cmnd,
 						    struct isert_cmnd, iscsi);
@@ -245,17 +256,24 @@ int isert_request_data_out(struct iscsi_cmnd *iscsi_cmnd)
 						struct isert_conn, iscsi);
 	int ret;
 
+	*num_posted = 0;
 	ret = isert_prepare_rdma(isert_cmnd, isert_conn, ISER_WR_RDMA_READ);
 	if (unlikely(ret < 0))
 		return ret;
 
-	ret = isert_pdu_post_rdma_read(isert_conn, isert_cmnd, ret);
+	ret = isert_pdu_post_rdma_read(isert_conn, isert_cmnd, ret, num_posted);
 
 	return ret;
 }
 
+/*
+ * Posts the data of @iscsi_cmnd and the response @iscsi_rsp. *@num_posted is
+ * set to the number of WRs that were posted, which can be nonzero on failure:
+ * then some RDMA WRITEs were posted without the SEND, and the caller must
+ * post the response with isert_send_failed_rsp().
+ */
 int isert_send_data_in(struct iscsi_cmnd *iscsi_cmnd,
-		       struct iscsi_cmnd *iscsi_rsp)
+		       struct iscsi_cmnd *iscsi_rsp, int *num_posted)
 {
 	struct isert_cmnd *isert_cmnd = container_of(iscsi_cmnd,
 						    struct isert_cmnd, iscsi);
@@ -265,14 +283,31 @@ int isert_send_data_in(struct iscsi_cmnd *iscsi_cmnd,
 						    struct isert_cmnd, iscsi);
 	int ret;
 
+	*num_posted = 0;
 	ret = isert_prepare_rdma(isert_cmnd, isert_conn, ISER_WR_RDMA_WRITE);
 	if (unlikely(ret < 0))
 		return ret;
 
 	isert_tx_pdu_convert_from_iscsi(isert_rsp, iscsi_rsp);
-	ret = isert_pdu_post_rdma_write(isert_conn, isert_cmnd, isert_rsp, ret);
+	ret = isert_pdu_post_rdma_write(isert_conn, isert_cmnd, isert_rsp, ret,
+					num_posted);
 
 	return ret;
+}
+
+/*
+ * Posts the response @iscsi_rsp on its own, as a failure, after
+ * isert_send_data_in() posted only @num_posted of its WRs. On success, the
+ * response is released by its send completion as usual.
+ */
+int isert_send_failed_rsp(struct iscsi_cmnd *iscsi_rsp, int num_posted)
+{
+	struct isert_conn *isert_conn = container_of(iscsi_rsp->conn,
+						struct isert_conn, iscsi);
+	struct isert_cmnd *isert_rsp = container_of(iscsi_rsp,
+						    struct isert_cmnd, iscsi);
+
+	return isert_pdu_post_failed_rsp(isert_conn, isert_rsp, num_posted);
 }
 
 int isert_close_connection(struct iscsi_conn *iscsi_conn)

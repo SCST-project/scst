@@ -119,9 +119,48 @@ static int isert_num_send_posted_on_err(const struct ib_send_wr *first_ib_wr,
 	return num_posted;
 }
 
+/*
+ * Take @num_wr send queue slots, or none if fewer are free, so that a chain
+ * is either posted whole or not at all.
+ */
+SCST_KUNIT_VISIBLE
+bool isert_sq_reserve(struct isert_conn *isert_conn, int num_wr)
+{
+	int avail = atomic_read(&isert_conn->sq_free);
+	int old;
+
+	while (avail >= num_wr) {
+		old = atomic_cmpxchg(&isert_conn->sq_free, avail, avail - num_wr);
+		if (old == avail)
+			return true;
+		avail = old;
+	}
+
+	return false;
+}
+
+/*
+ * Return the send queue slots of a completed send chain. Called for every
+ * send queue completion, successful or flushed, before its handler runs,
+ * since the handler can recycle the PDU that owns @wr.
+ */
+SCST_KUNIT_VISIBLE
+void isert_sq_complete(struct isert_wr *wr)
+{
+	if (wr->sq_slots) {
+		atomic_add(wr->sq_slots, &wr->conn->sq_free);
+		wr->sq_slots = 0;
+	}
+}
+
+/*
+ * Post a chain of @num_wr send WRs starting at @first_wr. If @num_posted is
+ * not NULL, it is set to the number of WRs from the chain that were posted,
+ * which is num_wr on success and may be nonzero on failure.
+ */
 int isert_post_send(struct isert_conn *isert_conn,
 		    struct isert_wr *first_wr,
-		    int num_wr)
+		    int num_wr, int *num_posted)
 {
 #ifdef USE_PRE_440_WR_STRUCTURE
 	struct ib_send_wr *first_ib_wr = &first_wr->send_wr;
@@ -129,7 +168,9 @@ int isert_post_send(struct isert_conn *isert_conn,
 	struct ib_send_wr *first_ib_wr = &first_wr->send_wr.wr;
 #endif
 	BAD_WR_MODIFIER struct ib_send_wr *bad_wr;
-	int num_posted;
+	const struct ib_send_wr *last_ib_wr;
+	struct isert_wr *last_wr;
+	int posted = num_wr;
 	int err;
 
 	TRACE_ENTRY();
@@ -141,17 +182,136 @@ int isert_post_send(struct isert_conn *isert_conn,
 	}
 #endif
 
+	if (unlikely(!isert_sq_reserve(isert_conn, num_wr))) {
+		PRINT_ERROR("conn:%p send queue full, %d WRs not posted",
+			    isert_conn, num_wr);
+		posted = 0;
+		err = -ENOMEM;
+		goto out;
+	}
+
+	/*
+	 * The chain's last WR is signaled, and the send queue slots of the
+	 * whole chain are free once it completes. The chain can span two
+	 * PDUs, so find the last WR by following the links.
+	 */
+	for (last_ib_wr = first_ib_wr; last_ib_wr->next;
+	     last_ib_wr = last_ib_wr->next)
+		;
+	last_wr = _u64_to_ptr(last_ib_wr->wr_id);
+	last_wr->sq_slots = num_wr;
+
 	err = ib_post_send(isert_conn->qp, first_ib_wr, &bad_wr);
 	if (unlikely(err)) {
-		num_posted = isert_num_send_posted_on_err(first_ib_wr, bad_wr);
+		posted = isert_num_send_posted_on_err(first_ib_wr, bad_wr);
+		/*
+		 * A failed post leaves at least the last WR unposted. Only a
+		 * driver bug, a bad_wr outside the chain, can claim more. Such
+		 * a bad_wr may point anywhere, so don't dereference it.
+		 */
+		if (unlikely(posted >= num_wr)) {
+			posted = num_wr - 1;
+			PRINT_ERROR("conn:%p send posted:%d/%d bad wr:%p not in the chain err:%d",
+				    isert_conn, posted, num_wr, bad_wr, err);
+		} else {
+			PRINT_ERROR("conn:%p send posted:%d/%d bad wr_id:0x%llx sz:%d num_sge: %d err:%d",
+				    isert_conn, posted, num_wr, bad_wr->wr_id,
+				    bad_wr->num_sge ? bad_wr->sg_list->length : 0,
+				    bad_wr->num_sge, err);
+		}
 
-		PRINT_ERROR("conn:%p send posted:%d/%d bad wr_id:0x%llx sz:%d num_sge: %d err:%d",
-			    isert_conn, num_posted, num_wr, bad_wr->wr_id,
-			    bad_wr->sg_list->length, bad_wr->num_sge, err);
+		/*
+		 * WRs are posted in order, so the last WR was not posted and
+		 * won't return the slots. If nothing was posted, give them
+		 * all back. Otherwise keep those of the posted WRs and one
+		 * more, for a SEND the caller can post on its own with
+		 * isert_post_send_after_partial(), and give back the rest.
+		 */
+		last_wr->sq_slots = 0;
+		if (posted == 0)
+			atomic_add(num_wr, &isert_conn->sq_free);
+		else
+			atomic_add(num_wr - posted - 1, &isert_conn->sq_free);
+	}
+
+out:
+	if (num_posted)
+		*num_posted = posted;
+
+	TRACE_EXIT_RES(err);
+	return err;
+}
+
+/*
+ * Post the single signaled WR @wr after isert_post_send() posted only
+ * @num_posted WRs of a chain. Send WRs complete in order, so @wr completes
+ * after them and returns their slots along with its own. They were kept by
+ * isert_post_send(), so nothing is reserved here. If @wr cannot be posted
+ * either, the slots stay taken.
+ */
+int isert_post_send_after_partial(struct isert_conn *isert_conn,
+				  struct isert_wr *wr, int num_posted)
+{
+#ifdef USE_PRE_440_WR_STRUCTURE
+	struct ib_send_wr *ib_wr = &wr->send_wr;
+#else
+	struct ib_send_wr *ib_wr = &wr->send_wr.wr;
+#endif
+	BAD_WR_MODIFIER struct ib_send_wr *bad_wr;
+	int err;
+
+	TRACE_ENTRY();
+
+#ifdef CONFIG_SCST_EXTRACHECKS
+	if (test_bit(ISERT_DRAIN_POSTED, &isert_conn->flags)) {
+		PRINT_ERROR("conn:%p post send after drain", isert_conn);
+		BUG();
+	}
+#endif
+
+	/* Set before posting, since the completion can run before it returns */
+	wr->sq_slots = num_posted + 1;
+	err = ib_post_send(isert_conn->qp, ib_wr, &bad_wr);
+	if (unlikely(err)) {
+		PRINT_ERROR("conn:%p send after partial post failed, err:%d",
+			    isert_conn, err);
+		wr->sq_slots = 0;
+		set_bit(ISERT_SQ_SLOTS_LOST, &isert_conn->flags);
 	}
 
 	TRACE_EXIT_RES(err);
 	return err;
+}
+
+/*
+ * Post a zero-length marker after isert_post_send() posted only @num_posted
+ * WRs of an RDMA READ chain. @wr is the chain's last WR, which was not posted
+ * and is signaled. Send WRs complete in order, so the marker's completion,
+ * successful or flushed, means the posted READs are done, and it is handled
+ * like a failed READ. The connection must be disconnected first, so that the
+ * marker is flushed rather than sent.
+ */
+int isert_post_read_marker(struct isert_conn *isert_conn,
+			   struct isert_wr *wr, int num_posted)
+{
+#ifdef USE_PRE_440_WR_STRUCTURE
+	struct ib_send_wr *ib_wr = &wr->send_wr;
+
+	ib_wr->wr.rdma.remote_addr = 0;
+	ib_wr->wr.rdma.rkey = 0;
+#else
+	struct ib_send_wr *ib_wr = &wr->send_wr.wr;
+
+	wr->send_wr.remote_addr = 0;
+	wr->send_wr.rkey = 0;
+#endif
+	wr->wr_op = ISER_WR_RDMA_READ_MARKER;
+	ib_wr->opcode = IB_WR_RDMA_WRITE;
+	ib_wr->send_flags = IB_SEND_SIGNALED;
+	ib_wr->num_sge = 0;
+	ib_wr->next = NULL;
+
+	return isert_post_send_after_partial(isert_conn, wr, num_posted);
 }
 
 static void isert_post_drain_sq(struct isert_conn *isert_conn)
@@ -461,6 +621,29 @@ static void isert_rdma_wr_completion_handler(struct isert_wr *wr)
 	isert_buf->sg_cnt = 0;
 }
 
+/*
+ * Unmap the buffer of a request whose RDMA READs failed and release the
+ * request. Also used for the marker posted after a partially posted READ
+ * chain, whose buffer was only partly filled, so the command must not be
+ * restarted.
+ */
+SCST_KUNIT_VISIBLE
+void isert_rdma_rd_failed(struct isert_wr *wr)
+{
+	struct isert_buf *isert_buf = wr->buf;
+	struct isert_cmnd *isert_pdu = wr->pdu;
+
+	SCST_KUNIT_REDIRECT(isert_rdma_rd_failed, wr);
+
+	if (isert_buf->sg_cnt != 0) {
+		ib_dma_unmap_sg(wr->isert_dev->ib_dev, isert_buf->sg,
+				isert_buf->sg_cnt, isert_buf->dma_dir);
+		isert_buf->sg_cnt = 0;
+	}
+	if (!isert_pdu->is_fake_rx)
+		isert_pdu_err(&isert_pdu->iscsi);
+}
+
 SCST_KUNIT_VISIBLE
 void isert_handle_wc(struct ib_wc *wc)
 {
@@ -470,6 +653,8 @@ void isert_handle_wc(struct ib_wc *wc)
 	SCST_KUNIT_REDIRECT(isert_handle_wc, wc);
 
 	TRACE_ENTRY();
+
+	isert_sq_complete(wr);
 
 	switch (wr->wr_op) {
 	case ISER_WR_RECV:
@@ -490,6 +675,10 @@ void isert_handle_wc(struct ib_wc *wc)
 		break;
 	case ISER_WR_RDMA_READ:
 		isert_rdma_rd_completion_handler(wr);
+		break;
+	case ISER_WR_RDMA_READ_MARKER:
+		/* Never restart the command: its data arrived only in part */
+		isert_rdma_rd_failed(wr);
 		break;
 	default:
 		isert_conn = wr->conn;
@@ -651,6 +840,7 @@ void isert_handle_wc_error(struct ib_wc *wc)
 	SCST_KUNIT_REDIRECT(isert_handle_wc_error, wc);
 
 	wr = _u64_to_ptr(wc->wr_id);
+	isert_sq_complete(wr);
 	isert_pdu = wr->pdu;
 	isert_conn = wr->conn;
 	isert_buf = wr->buf;
@@ -676,21 +866,41 @@ void isert_handle_wc_error(struct ib_wc *wc)
 		num_sge = wr->send_wr.wr.num_sge;
 #endif
 		if (unlikely(num_sge == 0)) { /* Drain WR */
+#ifdef CONFIG_SCST_EXTRACHECKS
+			/*
+			 * Every send WR posted before the drain WR has
+			 * completed, so all the slots should be back.
+			 */
+			if (!test_bit(ISERT_SQ_SLOTS_LOST, &isert_conn->flags) &&
+			    atomic_read(&isert_conn->sq_free) !=
+			    isert_conn->sq_free_max)
+				PRINT_WARNING("conn:%p sq_free %d after drain, expected %d",
+					      isert_conn,
+					      atomic_read(&isert_conn->sq_free),
+					      isert_conn->sq_free_max);
+#endif
 			set_bit(ISERT_DRAINED_SQ, &isert_conn->flags);
 			if (test_bit(ISERT_DRAINED_RQ, &isert_conn->flags))
 				isert_sched_conn_drained(isert_conn);
 		} else if (!isert_pdu->is_fake_rx) {
+			/*
+			 * A parentless PDU here, other than the login
+			 * response, means a posted response lost its
+			 * references before this completion was reaped.
+			 * isert_pdu_err() will no-op on it, leaving the
+			 * posting's conn_get() unbalanced and close_conn()
+			 * hung on conn_ref_cnt. Trace loudly.
+			 */
+			if (unlikely(!isert_pdu->iscsi.parent_req &&
+				     isert_pdu != isert_conn->login_rsp_pdu))
+				PRINT_CRIT_ERROR("conn:%p pdu:%p parentless SEND error completion, possible stale pdu",
+						 isert_conn, isert_pdu);
 			isert_pdu_err(&isert_pdu->iscsi);
 		}
 		break;
 	case ISER_WR_RDMA_READ:
-		if (isert_buf->sg_cnt != 0) {
-			ib_dma_unmap_sg(ib_dev, isert_buf->sg,
-					isert_buf->sg_cnt, isert_buf->dma_dir);
-			isert_buf->sg_cnt = 0;
-		}
-		if (!isert_pdu->is_fake_rx)
-			isert_pdu_err(&isert_pdu->iscsi);
+	case ISER_WR_RDMA_READ_MARKER:
+		isert_rdma_rd_failed(wr);
 		break;
 	case ISER_WR_RECV:
 		/* this should be the Flush, no task has been created yet */
@@ -1145,6 +1355,7 @@ static int isert_conn_qp_create(struct isert_conn *isert_conn)
 	int err;
 	int cq_idx;
 	int max_wr = ISER_MAX_WCE;
+	int sq_size;
 
 	TRACE_ENTRY();
 
@@ -1179,10 +1390,13 @@ static int isert_conn_qp_create(struct isert_conn *isert_conn)
 			goto fail_create_qp;
 		}
 
+		sq_size = max_wr;
 		max_wr /= 2;
 	} while (err == -ENOMEM);
 
 	isert_conn->qp = cm_id->qp;
+	isert_conn->sq_free_max = sq_size - ISER_SQ_DRAIN_SLOTS;
+	atomic_set(&isert_conn->sq_free, isert_conn->sq_free_max);
 
 	PRINT_INFO("iser created cm_id:%p qp:0x%X", cm_id, cm_id->qp->qp_num);
 

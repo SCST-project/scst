@@ -600,7 +600,7 @@ int isert_pdu_send(struct isert_conn *isert_conn,
 	wr->send_wr.wr.num_sge = isert_pdu_prepare_send(isert_conn, tx_pdu);
 #endif
 
-	err = isert_post_send(isert_conn, wr, 1);
+	err = isert_post_send(isert_conn, wr, 1, NULL);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to send pdu conn:%p pdu:%p err:%d",
 			    isert_conn, tx_pdu, err);
@@ -610,10 +610,14 @@ int isert_pdu_send(struct isert_conn *isert_conn,
 	return err;
 }
 
+/*
+ * Posts the RDMA WRITEs of @isert_cmd chained to the SEND of @isert_rsp, and
+ * sets *@num_posted to the number of WRs posted.
+ */
 int isert_pdu_post_rdma_write(struct isert_conn *isert_conn,
 			      struct isert_cmnd *isert_cmd,
 			      struct isert_cmnd *isert_rsp,
-			      int wr_cnt)
+			      int wr_cnt, int *num_posted)
 {
 	int err;
 
@@ -627,7 +631,8 @@ int isert_pdu_post_rdma_write(struct isert_conn *isert_conn,
 								     isert_rsp);
 #endif
 	isert_link_send_pdu_wrs(isert_cmd, isert_rsp, wr_cnt);
-	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt + 1);
+	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt + 1,
+			      num_posted);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to send pdu conn:%p pdu:%p err:%d",
 			    isert_conn, isert_cmd, err);
@@ -637,17 +642,80 @@ int isert_pdu_post_rdma_write(struct isert_conn *isert_conn,
 	return err;
 }
 
-int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
-			     struct isert_cmnd *isert_cmd, int wr_cnt)
+/*
+ * Posts the SEND of @isert_rsp on its own after isert_pdu_post_rdma_write()
+ * posted only @num_posted WRs of the chain, so that a completion still
+ * releases the response. The QP stays usable after a failed post, and send
+ * WRs complete in order, so the SEND completes after the posted RDMA WRITEs.
+ * The response is changed to a target failure first, since the initiator got
+ * only part of the data.
+ */
+int isert_pdu_post_failed_rsp(struct isert_conn *isert_conn,
+			      struct isert_cmnd *isert_rsp, int num_posted)
 {
+	struct iscsi_scsi_rsp_hdr *hdr =
+		(struct iscsi_scsi_rsp_hdr *)isert_rsp->bhs;
 	int err;
 
 	TRACE_ENTRY();
 
-	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt);
+	hdr->response = ISCSI_RESPONSE_TARGET_FAILURE;
+	/* Sync the header to the device again after the change */
+	isert_pdu_prepare_send(isert_conn, isert_rsp);
+
+	err = isert_post_send_after_partial(isert_conn, &isert_rsp->wr[0],
+					    num_posted);
+	if (unlikely(err)) {
+		PRINT_ERROR("Failed to send failed rsp conn:%p pdu:%p after %d WRs err:%d",
+			    isert_conn, isert_rsp, num_posted, err);
+	}
+
+	TRACE_EXIT_RES(err);
+	return err;
+}
+
+/*
+ * Posts the RDMA READs of @isert_cmd and sets *@num_posted to the number of
+ * WRs posted. If none was posted, no completion will unmap the buffer, so it
+ * is unmapped here.
+ */
+int isert_pdu_post_rdma_read(struct isert_conn *isert_conn,
+			     struct isert_cmnd *isert_cmd, int wr_cnt,
+			     int *num_posted)
+{
+	struct isert_buf *isert_buf = &isert_cmd->rdma_buf;
+	int err;
+
+	TRACE_ENTRY();
+
+	err = isert_post_send(isert_conn, &isert_cmd->wr[0], wr_cnt,
+			      num_posted);
 	if (unlikely(err)) {
 		PRINT_ERROR("Failed to send pdu conn:%p pdu:%p err:%d",
 			    isert_conn, isert_cmd, err);
+		if (*num_posted == 0) {
+			ib_dma_unmap_sg(isert_conn->isert_dev->ib_dev,
+					isert_buf->sg, isert_buf->sg_cnt,
+					isert_buf->dma_dir);
+			isert_buf->sg_cnt = 0;
+		} else {
+			/*
+			 * The signaled last READ was not posted, so no
+			 * completion may arrive for the posted ones, and
+			 * nothing would release the request. Disconnect, which
+			 * puts the QP in the error state, then post a marker
+			 * whose completion releases the request once the
+			 * posted READs are done. This runs in the CQ work
+			 * item, so that completion is handled only after the
+			 * caller is done with the request.
+			 */
+			isert_conn_disconnect(isert_conn);
+			if (unlikely(isert_post_read_marker(isert_conn,
+							    &isert_cmd->wr[wr_cnt - 1],
+							    *num_posted)))
+				PRINT_CRIT_ERROR("conn:%p pdu:%p READs partially posted and marker not posted: the request is released only if a posted READ is flushed, otherwise the connection close blocks on it",
+						 isert_conn, isert_cmd);
+		}
 	}
 
 	TRACE_EXIT_RES(err);

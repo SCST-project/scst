@@ -49,6 +49,7 @@
 #include "isert.h"
 #include "iser.h"
 #include "iser_datamover.h"
+#include "isert_test.h"
 
 #if defined(CONFIG_SCST_DEBUG) || defined(CONFIG_SCST_TRACING)
 unsigned long isert_trace_flag = ISERT_DEFAULT_LOG_FLAGS;
@@ -142,6 +143,19 @@ static void isert_update_len_sn(struct iscsi_cmnd *cmnd)
 	TRACE_EXIT();
 }
 
+/*
+ * Drop the references held by a posted response: its own and the connection
+ * reference taken before posting it. Called once per posted response, from
+ * its send completion, or by the poster if nothing was posted.
+ */
+static void isert_rsp_release(struct iscsi_cmnd *rsp)
+{
+	struct iscsi_conn *conn = rsp->conn;
+
+	rsp_cmnd_release(rsp);
+	conn_put(conn);
+}
+
 static int isert_process_all_writes(struct iscsi_conn *conn)
 {
 	struct iscsi_cmnd *cmnd;
@@ -152,7 +166,17 @@ static int isert_process_all_writes(struct iscsi_conn *conn)
 	while ((cmnd = iscsi_get_send_cmnd(conn)) != NULL) {
 		isert_update_len_sn(cmnd);
 		conn_get(conn);
-		isert_pdu_tx(cmnd);
+		if (unlikely(isert_pdu_tx(cmnd))) {
+			/*
+			 * Nothing was posted, so no completion will release
+			 * cmnd, and the initiator will never receive it.
+			 * Close the connection, then release cmnd as
+			 * isert_pdu_sent() would.
+			 */
+			mark_conn_closed(conn);
+			if (likely(cmnd->parent_req))
+				isert_rsp_release(cmnd);
+		}
 	}
 
 	TRACE_EXIT_RES(res);
@@ -251,6 +275,9 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 				int sense_len, u8 status, int is_send_status)
 {
 	struct iscsi_cmnd *rsp;
+	struct iscsi_conn *conn;
+	int num_posted = 0;
+	int err;
 
 	TRACE_ENTRY();
 
@@ -260,11 +287,54 @@ static void isert_send_data_rsp(struct iscsi_cmnd *req, const u8 *sense,
 
 	isert_update_len_sn(rsp);
 
-	conn_get(rsp->conn);
+	conn = rsp->conn;
+
+	/*
+	 * Once posted, rsp's reference is owned by the send completion
+	 * (isert_pdu_sent()/isert_pdu_err()). This path bypasses
+	 * iscsi_get_send_cmnd(), so mark the rsp as being processed here,
+	 * or req_cmnd_release_force() will consider it not sent yet and
+	 * put the same reference while the WRs are still posted.
+	 */
+	spin_lock_bh(&conn->write_list_lock);
+	rsp->write_processing_started = 1;
+	spin_unlock_bh(&conn->write_list_lock);
+
+	conn_get(conn);
 	if (status != SAM_STAT_CHECK_CONDITION)
-		isert_send_data_in(req, rsp);
+		err = isert_send_data_in(req, rsp, &num_posted);
 	else
-		isert_pdu_tx(rsp);
+		err = isert_pdu_tx(rsp);
+	if (unlikely(err && num_posted)) {
+		/*
+		 * Some RDMA WRITEs were posted but not the SEND. rsp must not
+		 * be released here, or req's buffer could be unmapped and
+		 * reused while the posted WRITEs still use it. Close the
+		 * connection, then post the SEND on its own, as a failure, so
+		 * that its completion releases rsp. Close first, since that
+		 * completion can drop the last connection reference.
+		 */
+		PRINT_ERROR("conn:%p rsp:%p data partially posted (%d WRs), closing connection",
+			    conn, rsp, num_posted);
+		mark_conn_closed(conn);
+		if (unlikely(isert_send_failed_rsp(rsp, num_posted))) {
+			/*
+			 * No completion will release rsp. This is the one case
+			 * that leaks: the references are kept, and the
+			 * connection close blocks on them.
+			 */
+			PRINT_CRIT_ERROR("conn:%p rsp:%p failed rsp not posted, leaking rsp",
+					 conn, rsp);
+		}
+	} else if (unlikely(err)) {
+		/*
+		 * Nothing was posted, so no completion will release rsp, and
+		 * the initiator will never receive it. Close the connection,
+		 * then release rsp.
+		 */
+		mark_conn_closed(conn);
+		isert_rsp_release(rsp);
+	}
 
 	TRACE_EXIT();
 }
@@ -307,6 +377,7 @@ int isert_pdu_rx(struct iscsi_cmnd *cmnd)
 {
 	int res = 0;
 	scst_data_direction dir;
+	int num_posted = 0;
 
 	TRACE_ENTRY();
 
@@ -332,10 +403,19 @@ int isert_pdu_rx(struct iscsi_cmnd *cmnd)
 
 	if (dir & SCST_DATA_WRITE) {
 		res = iscsi_cmnd_set_write_buf(cmnd);
-		if (unlikely(res))
-			goto out;
-		res = isert_request_data_out(cmnd);
-		cmnd->r2t_len_to_receive = 0;
+		if (likely(!res))
+			res = isert_request_data_out(cmnd, &num_posted);
+		/*
+		 * If no RDMA READ was posted, no completion will release
+		 * cmnd, and the caller disconnects. Leave cmnd waiting for
+		 * data, as if one byte were still expected, so that
+		 * conn_abort() fails it with iscsi_fail_data_waiting_cmnd()
+		 * when the connection closes, as for the TCP transport.
+		 */
+		if (unlikely(res && num_posted == 0))
+			cmnd->r2t_len_to_receive = 1;
+		else
+			cmnd->r2t_len_to_receive = 0;
 		cmnd->r2t_len_to_send = 0;
 		cmnd->outstanding_r2t = 0;
 	} else {
@@ -361,6 +441,18 @@ int isert_data_out_ready(struct iscsi_cmnd *cmnd)
 	return res;
 }
 
+/*
+ * Force-release a request whose RDMA READs failed. A separate function, so
+ * that KUnit can stub it.
+ */
+SCST_KUNIT_VISIBLE
+void isert_req_release_force(struct iscsi_cmnd *req)
+{
+	SCST_KUNIT_REDIRECT(isert_req_release_force, req);
+
+	req_cmnd_release_force(req);
+}
+
 void isert_pdu_err(struct iscsi_cmnd *pdu)
 {
 	struct iscsi_conn *conn = pdu->conn;
@@ -369,15 +461,19 @@ void isert_pdu_err(struct iscsi_cmnd *pdu)
 		return;
 
 	if (pdu->parent_req) {
-		rsp_cmnd_release(pdu);
-		conn_put(conn);
+		isert_rsp_release(pdu);
 	} else {
 		/*
-		 * we will get multiple pdu errors
-		 * for same PDU with multiple RDMAs case
+		 * A flushed RDMA READ chain gives an error completion for
+		 * every posted READ, all for the same request. Force-release
+		 * it on the first one only. If the request is still alive
+		 * after that, a second req_cmnd_release_force() would put a
+		 * reference nobody took. All completions of a connection are
+		 * handled by one CQ work item, so no lock is needed, and both
+		 * flags are cleared when the PDU is reused.
 		 */
-		if (pdu->on_write_timeout_list)
-			req_cmnd_release_force(pdu);
+		if (pdu->on_write_timeout_list && !pdu->force_release_done)
+			isert_req_release_force(pdu);
 	}
 }
 
@@ -406,10 +502,8 @@ int isert_pdu_sent(struct iscsi_cmnd *pdu)
 	}
 
 	/* we may get NULL parent req for login response */
-	if (likely(pdu->parent_req)) {
-		rsp_cmnd_release(pdu);
-		conn_put(conn);
-	}
+	if (likely(pdu->parent_req))
+		isert_rsp_release(pdu);
 
 	TRACE_EXIT_RES(res);
 	return res;
