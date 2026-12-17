@@ -138,10 +138,11 @@ static void alua_callback_test(struct kunit *test)
 				      &d->dev.dev_tgt_dev_list);
 		}
 	}
-	/* Fixtures are never published in SCST's device/target/group lists. */
-	mutex_lock(&scst_mutex);
+	/*
+	 * Fixtures are never published in SCST's device/target/group lists.
+	 * scst_tg_set_state() takes scst_mutex itself.
+	 */
 	ret = scst_tg_set_state(&f->tg, p->invalid ? 0x7f : new);
-	mutex_unlock(&scst_mutex);
 
 	KUNIT_EXPECT_EQ(test, ret, p->invalid ? -EINVAL : 0);
 	KUNIT_EXPECT_EQ(test, f->tg.state, p->invalid ? old : new);
