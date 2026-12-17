@@ -105,6 +105,7 @@ static struct scst_device *__lookup_dev(const char *name)
 {
 	struct scst_device *dev;
 
+	lockdep_assert_held(&scst_mutex); /* scst_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(dev, &scst_dev_list, dev_list_entry)
@@ -615,6 +616,7 @@ static void scst_update_tgt_alua_filter(const struct scst_target_group *tg,
 	struct scst_dg_dev *dgd;
 	struct scst_tgt_dev *tgt_dev;
 
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(dgd, &tg->dg->dev_list, entry) {
@@ -639,6 +641,7 @@ static void scst_reset_tgt_alua_filter(const struct scst_target_group *tg,
 	struct scst_dg_dev *dgd;
 	struct scst_tgt_dev *tgt_dev;
 
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(dgd, &tg->dg->dev_list, entry) {
@@ -731,9 +734,12 @@ int scst_tg_tgt_remove_by_name(struct scst_target_group *tg, const char *name)
 	TRACE_ENTRY();
 	BUG_ON(!tg);
 	BUG_ON(!name);
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	res = -EINVAL;
 	tg_tgt = __lookup_dg_tgt(tg->dg, name);
 	if (!tg_tgt)
@@ -742,6 +748,8 @@ int scst_tg_tgt_remove_by_name(struct scst_target_group *tg, const char *name)
 	res = 0;
 out_unlock:
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	TRACE_EXIT_RES(res);
 	return res;
@@ -853,9 +861,12 @@ int scst_tg_remove_by_name(struct scst_dev_group *dg, const char *name)
 	struct scst_target_group *tg;
 	int res;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	res = -EINVAL;
 	tg = __lookup_tg_by_name(dg, name);
 	if (!tg)
@@ -864,6 +875,8 @@ int scst_tg_remove_by_name(struct scst_dev_group *dg, const char *name)
 	res = 0;
 out_unlock:
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	return res;
 }
@@ -991,6 +1004,7 @@ static void __scst_tg_set_state(struct scst_target_group *tg,
 	bool tg_is_remote;
 
 	sBUG_ON(state >= ARRAY_SIZE(scst_alua_filter));
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	if (tg->state == state)
@@ -1062,13 +1076,18 @@ int scst_tg_set_state(struct scst_target_group *tg, enum scst_tg_state state)
 	if (state >= ARRAY_SIZE(scst_alua_filter))
 		goto out;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 
 	__scst_tg_set_state(tg, state);
 
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	return res;
 }
@@ -1089,6 +1108,7 @@ static void __scst_gen_alua_state_changed_ua(struct scst_target_group *tg)
 	struct scst_tgt_dev *tgt_dev;
 	const struct scst_tgt *tgt;
 
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(dg_dev, &tg->dg->dev_list, entry) {
@@ -1131,11 +1151,16 @@ int scst_tg_set_preferred(struct scst_target_group *tg, bool preferred)
 {
 	int res;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	__scst_tg_set_preferred(tg, preferred);
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	return res;
 }
@@ -1153,6 +1178,7 @@ static void scst_update_dev_alua_filter(struct scst_dev_group *dg,
 {
 	struct scst_tgt_dev *tgt_dev;
 
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(tgt_dev, &dev->dev_tgt_dev_list,
@@ -1175,6 +1201,7 @@ static void scst_reset_dev_alua_filter(struct scst_device *dev)
 {
 	struct scst_tgt_dev *tgt_dev;
 
+	lockdep_assert_held(&scst_mutex); /* dev_tgt_dev_list */
 	lockdep_assert_held(&scst_dg_mutex);
 
 	list_for_each_entry(tgt_dev, &dev->dev_tgt_dev_list,
@@ -1202,9 +1229,12 @@ int scst_dg_dev_add(struct scst_dev_group *dg, const char *name)
 	if (!dgdev)
 		goto out;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out_free;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	res = -EEXIST;
 	if (__global_lookup_dg_dev_by_name(name))
 		goto out_unlock;
@@ -1219,12 +1249,15 @@ int scst_dg_dev_add(struct scst_dev_group *dg, const char *name)
 	list_add_tail(&dgdev->entry, &dg->dev_list);
 	scst_update_dev_alua_filter(dg, dev);
 	mutex_unlock(&scst_dg_mutex);
+	mutex_unlock(&scst_mutex);
 
 out:
 	return res;
 
 out_unlock:
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out_free:
 	kfree(dgdev);
 	goto out;
@@ -1254,9 +1287,12 @@ int scst_dg_dev_remove_by_name(struct scst_dev_group *dg, const char *name)
 	struct scst_dg_dev *dgdev;
 	int res;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	res = -EINVAL;
 	dgdev = __lookup_dg_dev_by_name(dg, name);
 	if (!dgdev)
@@ -1265,6 +1301,8 @@ int scst_dg_dev_remove_by_name(struct scst_dev_group *dg, const char *name)
 	res = 0;
 out_unlock:
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	return res;
 }
@@ -1384,9 +1422,12 @@ int scst_dg_remove(const char *name)
 	struct scst_dev_group *dg;
 	int res;
 
-	res = mutex_lock_interruptible(&scst_dg_mutex);
+	res = mutex_lock_interruptible(&scst_mutex);
 	if (res)
 		goto out;
+	res = mutex_lock_interruptible(&scst_dg_mutex);
+	if (res)
+		goto out_unlock_scst;
 	res = -EINVAL;
 	dg = __lookup_dg_by_name(name);
 	if (!dg)
@@ -1395,6 +1436,8 @@ int scst_dg_remove(const char *name)
 	res = 0;
 out_unlock:
 	mutex_unlock(&scst_dg_mutex);
+out_unlock_scst:
+	mutex_unlock(&scst_mutex);
 out:
 	return res;
 }
@@ -1441,6 +1484,7 @@ void scst_tg_init(void)
 
 void scst_tg_cleanup(void)
 {
+	mutex_lock(&scst_mutex);
 	mutex_lock(&scst_dg_mutex);
 	while (!list_empty(&scst_dev_group_list)) {
 		struct scst_dev_group *tg;
@@ -1450,6 +1494,7 @@ void scst_tg_cleanup(void)
 		__scst_dg_remove(tg);
 	}
 	mutex_unlock(&scst_dg_mutex);
+	mutex_unlock(&scst_mutex);
 }
 
 /*
