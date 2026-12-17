@@ -430,8 +430,6 @@ void cmnd_done(struct iscsi_cmnd *cmnd)
 		list_del(&cmnd->cmd_list_entry);
 		spin_unlock_bh(&conn->cmd_list_lock);
 
-		conn_put(conn);
-
 		EXTRACHECKS_BUG_ON(!list_empty(&cmnd->rx_ddigest_cmd_list));
 
 		/* Order between above and below code is important! */
@@ -501,9 +499,15 @@ void cmnd_done(struct iscsi_cmnd *cmnd)
 			iscsi_dec_active_cmds(cmnd);
 
 		list_for_each_entry_safe(rsp, t, &cmnd->rsp_cmd_list, rsp_cmd_list_entry)
-			cmnd->conn->transport->iscsit_free_cmd(rsp);
+			conn->transport->iscsit_free_cmd(rsp);
 
-		cmnd->conn->transport->iscsit_free_cmd(cmnd);
+		conn->transport->iscsit_free_cmd(cmnd);
+
+		/*
+		 * Only now: once the reference is dropped, close_conn() can
+		 * free conn, and with it an isert request's PDU.
+		 */
+		conn_put(conn);
 	} else {
 		struct iscsi_cmnd *parent = cmnd->parent_req;
 
