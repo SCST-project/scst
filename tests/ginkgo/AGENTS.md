@@ -24,6 +24,8 @@ Use [README.md](README.md) for setup, configuration, commands and recovery.
   and residual resources for inspection instead of forcing cleanup.
 - Prepare only selected transport groups; complete local teardown before
   iSCSI setup. Module loading and unloading belong to the suite lifecycle.
+- Installed mode (`scst: installed`) takes modules, programs and headers from
+  the host and must not read the source tree.
 
 ## Validation
 

@@ -13,10 +13,20 @@ import (
 	"time"
 )
 
+// SCST selects where the suite takes SCST from: the source checkout it
+// builds and loads, or the modules and programs installed on the host.
+const (
+	SCSTCheckout  = "checkout"
+	SCSTInstalled = "installed"
+)
+
 // Config describes one local, disposable SCST host. There are no implicit
 // per-user overrides: the named file completely determines a run.
 type Config struct {
 	AdminCommand           []string `json:"admin_command"`
+	SCST                   string   `json:"scst"`
+	ISCSIDaemon            string   `json:"iscsi_daemon"`
+	FileioTgt              string   `json:"fileio_tgt"`
 	DisposableHost         bool     `json:"disposable_host"`
 	NamePrefix             string   `json:"name_prefix"`
 	ReportDir              string   `json:"report_dir"`
@@ -64,7 +74,7 @@ type Initiator struct {
 
 func Load(path string) (Config, error) {
 	c := Config{
-		AdminCommand: []string{"scstadmin"}, NamePrefix: "scsttest",
+		AdminCommand: []string{"scstadmin"}, SCST: SCSTCheckout, NamePrefix: "scsttest",
 		ReportDir: "results", LockFile: "/tmp/scst-ginkgo.lock",
 		CommandTimeout: "30s", CleanupTimeout: "2m", SettleTimeout: "10s",
 		PollInterval: "100ms", SuiteTimeout: "15m",
@@ -104,8 +114,11 @@ func Load(path string) (Config, error) {
 	if c.BackingDir != "" && !filepath.IsAbs(c.BackingDir) {
 		c.BackingDir = filepath.Join(base, c.BackingDir)
 	}
-	if strings.ContainsRune(c.AdminCommand[0], '/') && !filepath.IsAbs(c.AdminCommand[0]) {
-		c.AdminCommand[0] = filepath.Join(base, c.AdminCommand[0])
+	// Program names without a slash are looked up on PATH, like admin_command.
+	for _, p := range []*string{&c.AdminCommand[0], &c.ISCSIDaemon, &c.FileioTgt} {
+		if strings.ContainsRune(*p, '/') && !filepath.IsAbs(*p) {
+			*p = filepath.Join(base, *p)
+		}
 	}
 	if c.ISCSI != nil && c.ISCSI.Initiator.IdentityFile != "" && !filepath.IsAbs(c.ISCSI.Initiator.IdentityFile) {
 		c.ISCSI.Initiator.IdentityFile = filepath.Join(base, c.ISCSI.Initiator.IdentityFile)
@@ -121,6 +134,15 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(arg) == "" || strings.ContainsRune(arg, '\x00') {
 			return fmt.Errorf("admin_command contains an empty or invalid argument")
 		}
+	}
+	if c.SCST != SCSTCheckout && c.SCST != SCSTInstalled {
+		return fmt.Errorf("scst must be %q or %q", SCSTCheckout, SCSTInstalled)
+	}
+	if c.SCST != SCSTInstalled && (c.ISCSIDaemon != "" || c.FileioTgt != "") {
+		return fmt.Errorf("iscsi_daemon and fileio_tgt require scst %q", SCSTInstalled)
+	}
+	if strings.ContainsRune(c.ISCSIDaemon+c.FileioTgt, '\x00') {
+		return fmt.Errorf("iscsi_daemon and fileio_tgt must not contain NUL")
 	}
 	if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`).MatchString(c.NamePrefix) {
 		return fmt.Errorf("name_prefix must contain 1-16 lowercase letters, digits or underscores and start with a letter")

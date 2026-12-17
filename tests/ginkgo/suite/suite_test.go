@@ -18,7 +18,8 @@ import (
 
 var cfg testcfg.Config
 var cli *admin.Client
-var artifactDir, runID, sourceDir string
+var artifactDir, runID string
+var components testhost.Components
 var pendingCleanups atomic.Int64
 
 func TestSCST(t *testing.T) {
@@ -29,13 +30,19 @@ func TestSCST(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	modules := new(testhost.Modules)
-	sourceDir = os.Getenv("SCST_TEST_SOURCE_DIR")
-	if sourceDir == "" {
-		// Direct go test invocation runs in tests/ginkgo/suite.
-		sourceDir = must(filepath.Abs("../../.."))
+	// Installed mode takes everything from the host, not the source tree.
+	installed := cfg.SCST == testcfg.SCSTInstalled
+	var sourceDir string
+	if !installed {
+		sourceDir = os.Getenv("SCST_TEST_SOURCE_DIR")
+		if sourceDir == "" {
+			// Direct go test invocation runs in tests/ginkgo/suite.
+			sourceDir = must(filepath.Abs("../../.."))
+		}
 	}
+	components = testhost.ResolveComponents(cfg, sourceDir)
 	err := modules.Prepare(ctx, testhost.Options{
-		SourceDir: sourceDir, KernelDir: os.Getenv("SCST_TEST_KDIR"),
+		Installed: installed, SourceDir: sourceDir, KernelDir: os.Getenv("SCST_TEST_KDIR"),
 		Build: os.Getenv("SCST_TEST_BUILD") == "1",
 		Jobs:  cfg.BuildJobs, BuildTimeout: testcfg.Duration(cfg.BuildTimeout),
 		CommandTimeout: testcfg.Duration(cfg.CommandTimeout),
