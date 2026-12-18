@@ -1890,6 +1890,15 @@ struct scst_session {
 	struct percpu_ref refcnt;	/* get/put counter */
 
 	/*
+	 * Keeps the session's memory, not the session itself, alive. The
+	 * session owns one reference, dropped by scst_free_session(). Each
+	 * tgt_dev unlinked by __scst_acg_del_lun() holds one until
+	 * scst_free_tgt_dev() has returned, since that can happen after
+	 * scst_free_session().
+	 */
+	struct kref mem_ref;
+
+	/*
 	 * Alive commands for this session. ToDo: make it part of the common
 	 * IO flow control.
 	 */
