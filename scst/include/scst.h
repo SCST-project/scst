@@ -3146,8 +3146,16 @@ struct scst_tgt_dev {
 	/* List entry in sess->sess_tgt_dev_list */
 	struct list_head sess_tgt_dev_list_entry;
 
-	struct scst_tgt_template *tgtt; /* to avoid use-after-free issues */
+	/* Valid only while the tgt_dev is linked to its session */
+	struct scst_tgt_template *tgtt;
 	struct scst_device *dev; /* to save extra dereferences */
+
+	/*
+	 * Copied from tgtt at allocation for scst_free_tgt_dev(), which can
+	 * run after the target, its template and the target driver are gone.
+	 */
+	bool tgtt_has_transport_id;
+	int tgtt_threads_num;
 	u64 lun;		 /* to save extra dereferences */
 
 	/*

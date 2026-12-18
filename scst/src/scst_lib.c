@@ -5647,7 +5647,7 @@ void scst_tgt_dev_stop_threads(struct scst_tgt_dev *tgt_dev)
 	} else if (tgt_dev->active_cmd_threads == &tgt_dev->dev->dev_cmd_threads) {
 		/* Per device shared threads */
 		scst_del_threads(tgt_dev->active_cmd_threads,
-				 tgt_dev->tgtt->threads_num);
+				 tgt_dev->tgtt_threads_num);
 	} else if (tgt_dev->active_cmd_threads == &tgt_dev->tgt_dev_cmd_threads) {
 		/* Per tgt_dev threads */
 		scst_del_threads(tgt_dev->active_cmd_threads, -1);
@@ -5695,6 +5695,8 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 
 	INIT_LIST_HEAD(&tgt_dev->sess_tgt_dev_list_entry);
 	tgt_dev->tgtt = tgtt;
+	tgt_dev->tgtt_has_transport_id = !!tgtt->get_initiator_port_transport_id;
+	tgt_dev->tgtt_threads_num = tgtt->threads_num;
 	tgt_dev->dev = dev;
 	tgt_dev->lun = acg_dev->lun;
 	tgt_dev->acg_dev = acg_dev;
@@ -5919,7 +5921,6 @@ static void scst_del_tgt_dev(struct scst_tgt_dev *tgt_dev)
 SCST_KUNIT_VISIBLE
 void scst_free_tgt_dev(struct scst_tgt_dev *tgt_dev)
 {
-	const struct scst_tgt_template *tgtt = tgt_dev->tgtt;
 	struct scst_device *dev = tgt_dev->dev;
 
 	SCST_KUNIT_REDIRECT(scst_free_tgt_dev, tgt_dev);
@@ -5931,7 +5932,7 @@ void scst_free_tgt_dev(struct scst_tgt_dev *tgt_dev)
 #endif
 	WARN_ON_ONCE(atomic_read(&tgt_dev->tgt_dev_cmd_count) != 0);
 
-	if (!tgtt->get_initiator_port_transport_id)
+	if (!tgt_dev->tgtt_has_transport_id)
 		dev->not_pr_supporting_tgt_devs_num--;
 
 	scst_clear_reservation(tgt_dev);
