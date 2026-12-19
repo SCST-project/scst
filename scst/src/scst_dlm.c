@@ -269,7 +269,6 @@ static void scst_dlm_pr_rm_reg(struct scst_device *dev,
 static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	struct scst_session *dropped_res = NULL;
 	bool modified_lvb = false;
 
 	spin_lock_bh(&dev->dev_lock);
@@ -280,7 +279,7 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 			      dev->virt_name,
 			      dev->reserved_by->initiator_name,
 			      pr_dlm->reserved_by_nodeid);
-		swap(dev->reserved_by, dropped_res);
+		dev->reserved_by = NULL;
 	}
 	if (!dev->reserved_by &&
 	    pr_dlm->reserved_by_nodeid == pr_dlm->local_nodeid) {
@@ -297,17 +296,13 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 	else
 		WARN_ON_ONCE(pr_dlm->reserved_by_nodeid ==
 			     pr_dlm->local_nodeid);
-	if (dropped_res)
-		scst_sess_get(dropped_res);
+	/*
+	 * To do: something like scst_do_nexus_loss_sess() for the session that
+	 * held the dropped reservation. That needs a session reference taken
+	 * here with percpu_ref_tryget(), not scst_sess_get(): the holder may
+	 * already be unregistered, with its refcount at zero.
+	 */
 	spin_unlock_bh(&dev->dev_lock);
-
-	if (dropped_res) {
-		/*
-		 * To do: something like
-		 * scst_do_nexus_loss_sess(dropped_res, true);
-		 */
-		scst_sess_put(dropped_res);
-	}
 
 	return modified_lvb;
 }
