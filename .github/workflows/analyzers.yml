@@ -90,7 +90,7 @@ jobs:
         run: |
           docker run --rm --init --network=none --cap-drop=ALL \
             --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
-            --env HOME=/tmp --env OSA_K=/opt/osa-k/osa-k --env BUILD_JOBS=2 \
+            --env HOME=/tmp --env OSA_K=/opt/osa-k/osa-k \
             --mount "type=bind,src=$PWD/osa-k,dst=/opt/osa-k,readonly" \
             --mount "type=bind,src=$PWD/scst,dst=/scst" \
             --mount "type=bind,src=$PWD/evidence,dst=/evidence" scst-analyzers:local \
