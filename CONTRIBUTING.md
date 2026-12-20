@@ -10,7 +10,7 @@ rules below describe SCST-specific additions and exceptions.
   changed, including its existing `TRACE_*` and `PRINT_*` macros. The shared
   definitions are in `scst/include/scst_debug.h`.
 - Use `make checkpatch`. Its global exceptions are recorded with reasons in
-  `scripts/policy/checkpatch.json`; local exceptions belong beside the source.
+  `scripts/policy/checkpatch/config.json`; local exceptions belong beside the source.
   A disabled diagnostic is not a general style exemption.
 
 ## Commit messages
@@ -129,10 +129,9 @@ the kernel/tool version with the result when it affects diagnostics.
 
 ### Analyzer tooling
 
-Run `make lint-test` for isolated analyzer-tooling fixtures and
-`make analyzer-tests` for native model probes in the analyzer environment. See the
-[scripts guide](scripts/README.md#shared-analyzer-source-scope) for source
-selection, exact exclusions and tooling requirements.
+Set up a [local OSA-K checkout](scripts/README.md#local-analysis) before
+running Checkpatch or the other native analyzers. Run `make lint-test`
+for the project contract and `make analyzer-tests` for native model tests.
 
 ## Builds and tests
 
@@ -149,9 +148,8 @@ in `.github/workflows/ci.yml` and `.github/workflows/coverity.yml`.
   `make ginkgo-check` checks the framework only; follow the guide before
   running tests that load modules or access storage.
 
-`make sparse` and `make smatch` analyze the configured modules; use
-`KUNIT_TEST=y` to include KUnit sources. Their policies and reports are described
-in the [scripts guide](scripts/README.md#sparse-and-smatch).
+Module analysis includes the full KUnit selection and needs a prepared
+kernel build tree with KUnit enabled. See [local analysis](scripts/README.md#local-analysis).
 
 `scripts/kernel/run-regression-tests` checks kernel compatibility through
 compilation. It downloads or prepares kernel trees and is
