@@ -388,11 +388,11 @@ void iscsi_sess_force_close(struct iscsi_session *sess)
 static ssize_t iscsi_sess_show_##param(struct kobject *kobj,			\
 				      struct kobj_attribute *attr, char *buf)	\
 {										\
-	struct scst_session *scst_sess;						\
-	struct iscsi_session *sess;						\
+	const struct scst_session *scst_sess;					\
+	const struct iscsi_session *sess;					\
 										\
 	scst_sess = container_of(kobj, struct scst_session, sess_kobj);		\
-	sess = (struct iscsi_session *)scst_sess_get_tgt_priv(scst_sess);	\
+	sess = scst_sess_get_tgt_priv(scst_sess);				\
 										\
 	return sysfs_emit(buf, "%s\n",						\
 			  iscsi_get_bool_value(sess->sess_params.param));	\
@@ -408,11 +408,11 @@ static struct kobj_attribute iscsi_sess_attr_##param = {				\
 static ssize_t iscsi_sess_show_##param(struct kobject *kobj,			\
 				      struct kobj_attribute *attr, char *buf)	\
 {										\
-	struct scst_session *scst_sess;						\
-	struct iscsi_session *sess;						\
+	const struct scst_session *scst_sess;					\
+	const struct iscsi_session *sess;					\
 										\
 	scst_sess = container_of(kobj, struct scst_session, sess_kobj);		\
-	sess = (struct iscsi_session *)scst_sess_get_tgt_priv(scst_sess);	\
+	sess = scst_sess_get_tgt_priv(scst_sess);				\
 										\
 	return sysfs_emit(buf, "%d\n",						\
 			  sess->sess_params.param);				\
@@ -428,12 +428,12 @@ static struct kobj_attribute iscsi_sess_attr_##param = {				\
 static ssize_t iscsi_sess_show_##param(struct kobject *kobj,				\
 				      struct kobj_attribute *attr, char *buf)		\
 {											\
-	struct scst_session *scst_sess;							\
-	struct iscsi_session *sess;							\
+	const struct scst_session *scst_sess;						\
+	const struct iscsi_session *sess;						\
 	char digest_name[64];								\
 											\
 	scst_sess = container_of(kobj, struct scst_session, sess_kobj);			\
-	sess = (struct iscsi_session *)scst_sess_get_tgt_priv(scst_sess);		\
+	sess = scst_sess_get_tgt_priv(scst_sess);					\
 											\
 	return sysfs_emit(buf, "%s\n",							\
 			  iscsi_get_digest_name(sess->sess_params.param, digest_name));	\
