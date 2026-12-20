@@ -1,0 +1,73 @@
+{
+  "scope": "sources",
+  "coverage": "C checks on module and userspace translation units and the headers they include.",
+  "required_coverage": [
+    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+    "core-kunit", "user-kunit", "vdisk-kunit",
+    "iscsi-kunit", "iser-kunit", "qla-kunit",
+    "daemon", "admin", "events", "fileio", "stpgd"
+  ],
+  "checks": [
+    "bugprone-branch-clone",
+    "bugprone-infinite-loop",
+    "bugprone-misplaced-widening-cast",
+    "bugprone-sizeof-expression",
+    "bugprone-suspicious-memset-usage",
+    "linuxkernel-must-check-errs"
+  ],
+  "anchors": [
+    {
+      "origin": "project",
+      "file": "qla2x00t-32gbit/qla_inline.h",
+      "rule": "bugprone-branch-clone",
+      "message": "repeated branch body in conditional chain",
+      "source": [
+        "if (qla_ini_mode_enabled(vha) &&",
+        "(vha->ql2xiniexchg > FW_DEF_EXCHANGES_CNT))",
+        "return true;"
+      ],
+      "reason": "The upstream QLogic helper checks distinct mode-specific exchange limits. Each successful test enables the same capability."
+    },
+    {
+      "origin": "project",
+      "file": "scst/include/scst.h",
+      "rule": "bugprone-branch-clone",
+      "message": "switch has 4 consecutive identical branches",
+      "source": [
+        "if (list_empty(&wq_entry->entry))",
+        "__add_wait_queue(wq_head, wq_entry);",
+        "set_current_state(state);"
+      ],
+      "reason": "set_current_state expands to configuration-dependent kernel code. The complete header is hashed for SCST_INTF_VER."
+    }
+  ],
+  "compiler_warnings": [
+    {
+      "id": "clang-diagnostic-sign-compare",
+      "requires_flag": "-Wno-sign-compare",
+      "reason": "Honor the explicit GCC build setting. Clang re-enables sign comparisons when a later -Wextra follows the more specific option."
+    },
+    {
+      "id": "clang-diagnostic-gnu-variable-sized-type-not-at-end",
+      "requires_flag": "-Wall",
+      "file": "qla2x00t-32gbit/qla_edif_bsg.h",
+      "reason": "The imported QLogic BSG interface appends the vendor extension after each FC request or reply header. Its layout is maintained upstream."
+    }
+  ],
+  "macro_exceptions": [
+    {
+      "id": "bugprone-sizeof-expression",
+      "message": "suspicious usage of 'sizeof()' on an expression of pointer type",
+      "macro": "list_for_each_entry_rcu",
+      "source_pattern": "list_for_each_entry_rcu\\s*\\(",
+      "file": "include/linux/rculist.h",
+      "reason": "The RCU iterator checks the size of the pointer being loaded in its kernel macro expansion."
+    }
+  ],
+  "external_diagnostics": [
+    {
+      "origin": "kernel",
+      "reason": "Track diagnostics originating in the external kernel tree separately from SCST diagnostics."
+    }
+  ]
+}

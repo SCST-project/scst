@@ -490,8 +490,6 @@ static int chap_initiator_auth_create_challenge(struct connection *conn)
 	/*
 	 * chap_rand returns a negative errno on open or read failure, and succeeds only
 	 * after filling the entire value.
-	 * clang-suppress core.UndefinedBinaryOperatorResult: The left operand of '%' is
-	 * a garbage value
 	 */
 	conn->auth.chap.challenge_size = random % (CHAP_CHALLENGE_MAX / 2) + CHAP_CHALLENGE_MAX / 2;
 
@@ -569,7 +567,7 @@ static int chap_initiator_auth_check_response(struct connection *conn)
 	case CHAP_DIGEST_ALG_SHA1:
 		digest_len = CHAP_SHA1_DIGEST_LEN;
 		break;
-	/* NOLINTNEXTLINE(bugprone-branch-clone) SHA-256 and SHA3-256 have equal digest lengths. */
+	/* NOLINTNEXTLINE(bugprone-branch-clone) ; SHA-256 and SHA3-256 have equal lengths. */
 	case CHAP_DIGEST_ALG_SHA256:
 		digest_len = CHAP_SHA256_DIGEST_LEN;
 		break;
@@ -711,7 +709,7 @@ static int chap_target_auth_create_response(struct connection *conn)
 	case CHAP_DIGEST_ALG_SHA1:
 		digest_len = CHAP_SHA1_DIGEST_LEN;
 		break;
-	/* NOLINTNEXTLINE(bugprone-branch-clone) SHA-256 and SHA3-256 have equal digest lengths. */
+	/* NOLINTNEXTLINE(bugprone-branch-clone) ; SHA-256 and SHA3-256 have equal lengths. */
 	case CHAP_DIGEST_ALG_SHA256:
 		digest_len = CHAP_SHA256_DIGEST_LEN;
 		break;
@@ -818,12 +816,7 @@ int cmnd_exec_auth_chap(struct connection *conn)
 		res = chap_initiator_auth_check_response(conn);
 		if (res < 0)
 			break;
-		/*
-		 * This userspace switch uses the compiler-recognized fallthrough
-		 * comment without requiring the kernel-only fallthrough macro or
-		 * a newer compiler attribute.
-		 */
-		/* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
+		/* checkpatch-suppress PREFER_FALLTHROUGH ; Userspace compiler hint. */
 		/* fall through */
 	case CHAP_AUTH_STATE_RESPONSE:
 		res = chap_target_auth_create_response(conn);

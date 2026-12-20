@@ -1,0 +1,69 @@
+{
+  "scope": "sources",
+  "coverage": "Kernel report rules over maintained C sources and headers, including KUnit and userspace.",
+  "required_coverage": [
+    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+    "core-kunit", "user-kunit", "vdisk-kunit",
+    "iscsi-kunit", "iser-kunit", "qla-kunit",
+    "daemon", "admin", "events", "fileio", "stpgd"
+  ],
+  "skip_non_report_rules": true,
+  "macro_definition_errors": {
+    "enabled": true,
+    "reason": "Complete standalone macro definitions in source scope may not parse as C. Retain these errors as coverage limitations, not checked code. Invocation errors, partial definitions and surrounding function errors still fail."
+  },
+  "models": [
+    {
+      "name": "macros",
+      "path": "scripts/coccinelle/macros.h",
+      "reason": "Parse SCST attributes and declaration syntax alongside native builtins."
+    }
+  ],
+  "source_macros": [
+    {
+      "file": "scst/src/kunit/scst_kunit.h",
+      "name": "scst_kunit_suite",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "iscsi-scst/kernel/session.c",
+      "name": "ISCSI_SESS_BOOL_PARAM_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "iscsi-scst/kernel/session.c",
+      "name": "ISCSI_SESS_INT_PARAM_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "iscsi-scst/kernel/session.c",
+      "name": "ISCSI_SESS_DIGEST_PARAM_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "scst/src/scst_sysfs.c",
+      "name": "SCST_TGT_SYSFS_STAT_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "scst/src/scst_sysfs.c",
+      "name": "SCST_SESS_SYSFS_STAT_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "scst/src/scst_sysfs.c",
+      "name": "SCST_LAT_ATTR",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "iscsi-scst/kernel/kunit/suites/iscsi_tx_test.c",
+      "name": "TX_RESULTS",
+      "reason": "Expose the current declaration body at invocation sites."
+    },
+    {
+      "file": "scst/include/scst.h",
+      "name": "SCST_OPCODE_DESCRIPTORS",
+      "reason": "Expose the current declaration body at invocation sites."
+    }
+  ]
+}

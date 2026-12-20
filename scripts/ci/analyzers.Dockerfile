@@ -35,20 +35,24 @@ COPY scripts/sparse_smatch/patches/typeof-address-space.patch \
 ARG ANALYZER_REFRESH
 RUN bash /opt/scst-ci/install-analyzers smatch
 
-FROM kernel-build AS clang
+FROM kernel-build AS csa
 RUN dnf install -y --setopt=install_weak_deps=False clang && dnf clean all
 
 FROM kernel-build AS clang-tidy
 RUN dnf install -y --setopt=install_weak_deps=False clang-tools-extra python3-pyyaml && dnf clean all
 
 FROM kernel-build AS cppcheck
-RUN dnf install -y --setopt=install_weak_deps=False cppcheck && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False 'cppcheck >= 2.22' && dnf clean all
 
 FROM base AS coccicheck
 RUN dnf install -y --setopt=install_weak_deps=False coccinelle cpp && dnf clean all
 COPY --from=kernel-files /opt/kernel/scripts/coccinelle /opt/coccinelle
 COPY --from=kernel-files /usr/local/share/scst-ci/coccinelle-rules-source.txt /usr/local/share/scst-ci/
-ENV COCCI_RULES_PATH=/opt/coccinelle
+ENV COCCINELLE_DIR=/opt/coccinelle
+
+FROM base AS checkpatch
+RUN dnf install -y --setopt=install_weak_deps=False curl-minimal perl && dnf clean all
 
 FROM base AS analyzer-tests
-RUN dnf install -y --setopt=install_weak_deps=False gcc && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False \
+        gcc coccinelle 'cppcheck >= 2.22' && dnf clean all

@@ -1,1 +1,0 @@
-"""SCST analyzer integration."""

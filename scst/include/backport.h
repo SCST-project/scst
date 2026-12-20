@@ -538,8 +538,8 @@ static inline void be32_to_cpu_array(u32 *dst, const __be32 *src, size_t len)
 /* <linux/compiler_attributes.h> */
 
 /*
- * This block implements fallthrough itself, including the old-compiler fallback
- * and the verbatim upstream commit title; it cannot annotate itself recursively.
+ * The compatibility macro cannot annotate its own fallback implementation.
+ * Preserve the original wording of the upstream commit title.
  */
 /* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
 /* See also commit 294f69e662d1 ("compiler_attributes.h: Add 'fallthrough'
@@ -551,8 +551,8 @@ static inline void be32_to_cpu_array(u32 *dst, const __be32 *src, size_t len)
 #define fallthrough __attribute__((__fallthrough__))
 #else
 /*
- * This block implements fallthrough itself, including the old-compiler fallback
- * and the verbatim upstream commit title; it cannot annotate itself recursively.
+ * The compatibility macro cannot annotate its own fallback implementation.
+ * Preserve the original wording of the upstream commit title.
  */
 /* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
 #define fallthrough do {} while (0)  /* fallthrough */
@@ -560,8 +560,8 @@ static inline void be32_to_cpu_array(u32 *dst, const __be32 *src, size_t len)
 #else
 /* gcc 4.x doesn't support __has_attribute() */
 /*
- * This block implements fallthrough itself, including the old-compiler fallback
- * and the verbatim upstream commit title; it cannot annotate itself recursively.
+ * The compatibility macro cannot annotate its own fallback implementation.
+ * Preserve the original wording of the upstream commit title.
  */
 /* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
 #define fallthrough do {} while (0)  /* fallthrough */

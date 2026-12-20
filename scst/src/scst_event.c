@@ -583,7 +583,6 @@ static int scst_event_release(struct inode *inode, struct file *file)
 		/*
 		 * The release helper unlinks the queued entry before freeing it. The next
 		 * iteration loads the updated head under scst_event_mutex.
-		 * clang-suppress unix.Malloc: Use of memory after it is released
 		 */
 		scst_release_event_entry(e);
 	}
@@ -592,7 +591,6 @@ static int scst_event_release(struct inode *inode, struct file *file)
 		/*
 		 * The release helper unlinks the processing entry before freeing it. The next
 		 * iteration loads the updated head under scst_event_mutex.
-		 * clang-suppress unix.Malloc: Use of memory after it is released
 		 */
 		scst_release_event_entry(e);
 	}
