@@ -306,6 +306,7 @@ compile-commands:
 
 compile-commands-cli:
 	+$(MAKE) -C scst/src ../include/scst_itf_ver.h
+	+$(MAKE) -C iscsi-scst include/iscsi_scst_itf_ver.h
 	+$(MAKE) -C iscsi-scst/usr compile-commands
 	+$(MAKE) -C usr/fileio compile-commands
 	+$(MAKE) -C usr/stpgd compile-commands
