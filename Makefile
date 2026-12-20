@@ -293,7 +293,7 @@ checkpatch:
 
 .PHONY: scs_lint scs-lint-test
 scs_lint:
-	@$(PYTHON) -B scripts/analyzer_run.py $@
+	@scripts/scs_lint/run_scs_lint.sh
 
 scs-lint-test:
 	@uv run --no-project scripts/scs_lint/test_scs_lint.py

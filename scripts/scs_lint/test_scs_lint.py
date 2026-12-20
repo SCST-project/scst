@@ -122,19 +122,19 @@ class CommandTest(unittest.TestCase):
         return json.loads((self.root / ".cache/lint/scs_lint.json").read_text())
 
     def test_reports_bad_file_and_checks_other_files(self):
-        bad = self.source("scst/bad.c", "SCST_KUNIT_VISIBLE void bad(void);\n")
-        good = self.source("scst/good.h", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
+        bad = self.source("scst/src/bad.c", "SCST_KUNIT_VISIBLE void bad(void);\n")
+        good = self.source("scst/src/good.h", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
         status, out, err = self.run_lint([good, bad])
         self.assertEqual(status, 1)
         self.assertIn(f"{bad}:1:1: error: SCS.1:", out)
         self.assertNotIn(str(good), out)
         self.assertIn("1 violation(s), 2 file(s) checked", err)
         self.assertEqual(self.report()["outcome"], "findings")
-        self.assertEqual(self.report()["checked_files"], ["scst/bad.c", "scst/good.h"])
+        self.assertEqual(self.report()["checked_files"], ["scst/src/bad.c", "scst/src/good.h"])
         self.assertEqual(self.report()["exit_code"], 1)
 
     def test_accepts_explicit_untracked_file_and_deduplicates(self):
-        path = self.source("scst/new.c", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
+        path = self.source("scst/src/new.c", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
         status, out, err = self.run_lint([path, path])
         self.assertEqual((status, out), (0, ""))
         self.assertIn("0 violation(s), 1 file(s) checked", err)
@@ -145,9 +145,24 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("not a project C source/header", err)
 
+    def test_excludes_probes_generated_sources_and_upstream_drivers(self):
+        for name in ("srpt/conftest/probe.c", "scst/src/scst.mod.c", "qla2x00t-32gbit/qla_os.c"):
+            with self.subTest(name=name):
+                self.assertEqual(self.run_lint([self.source(name, "int f;")])[0], 2)
+
+    def test_symlink_and_target_must_both_be_in_scope(self):
+        for link, target in (("scst/src/link.c", "scripts/other.c"),
+                             ("scripts/link.c", "scst/src/other.c")):
+            with self.subTest(link=link):
+                source = self.source(target, "int f;")
+                path = self.root / link
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(source)
+                self.assertEqual(self.run_lint([path])[0], 2)
+
     def test_default_skips_working_tree_deletions(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        source = self.source("scst/deleted.c", "int deleted(void);\n")
+        source = self.source("scst/src/deleted.c", "int deleted(void);\n")
         subprocess.run(["git", "-C", str(self.root), "add", str(source)], check=True)
         source.unlink()
         status, out, err = self.run_lint([])
@@ -155,21 +170,20 @@ class CommandTest(unittest.TestCase):
         self.assertIn("0 file(s) checked", err)
         self.assertEqual(self.report()["outcome"], "skipped")
 
-    def test_default_checks_all_sources_despite_legacy_diff_environment(self):
+    def test_default_checks_changed_and_unchanged_sources(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        changed = self.source("scst/changed.c", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
-        unchanged = self.source("scst/unchanged.h", "SCST_KUNIT_VISIBLE void bad(void);\n")
+        changed = self.source("scst/src/changed.c", "SCST_KUNIT_VISIBLE\nvoid good(void);\n")
+        unchanged = self.source("scst/src/unchanged.h", "SCST_KUNIT_VISIBLE void bad(void);\n")
         subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
                         "-c", "user.email=fixture@example.com", "commit", "-qm", "Fixture"],
                        check=True)
         changed.write_text("SCST_KUNIT_VISIBLE void changed(void);\n")
-        with mock.patch.dict("os.environ", {"DIFFBR": "HEAD"}):
-            status, out, _ = self.run_lint([])
+        status, out, _ = self.run_lint([])
         self.assertEqual(status, 1)
         self.assertIn(str(unchanged), out)
         self.assertIn(str(changed), out)
-        self.assertEqual(self.report()["checked_files"], ["scst/changed.c", "scst/unchanged.h"])
+        self.assertEqual(self.report()["checked_files"], ["scst/src/changed.c", "scst/src/unchanged.h"])
 
     def test_rejects_removed_base_option(self):
         error = io.StringIO()
@@ -179,8 +193,8 @@ class CommandTest(unittest.TestCase):
         self.assertIn("unrecognized arguments: --base", error.getvalue())
 
     def test_unreadable_file_preserves_earlier_findings_but_fails_analysis(self):
-        first = self.source("scst/a.c", "SCST_KUNIT_VISIBLE void bad(void);\n")
-        second = self.source("scst/z.c", "void other(void);\n")
+        first = self.source("scst/src/a.c", "SCST_KUNIT_VISIBLE void bad(void);\n")
+        second = self.source("scst/src/z.c", "void other(void);\n")
         read_bytes = Path.read_bytes
 
         def read(path):
@@ -194,7 +208,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn("SCS.1", out)
         self.assertIn("cannot read z.c", err)
         self.assertEqual(self.report()["outcome"], "incomplete")
-        self.assertEqual(self.report()["checked_files"], ["scst/a.c"])
+        self.assertEqual(self.report()["checked_files"], ["scst/src/a.c"])
         self.assertEqual(self.report()["remaining"], 1)
         log = (self.root / ".cache/lint/scs_lint.log").read_text()
         self.assertIn("SCS.1", log)
