@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-only
-FROM fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80 AS base
+FROM fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80 AS fedora
+
+# Prepare the checksum-verified RPM and rules alongside the base package install.
+FROM fedora AS kernel-files
+COPY scripts/ci/install-analyzers scripts/ci/kernel.env scripts/ci/kernel.SHA256SUMS /opt/scst-ci/
+RUN bash /opt/scst-ci/install-analyzers kernel
+
+FROM fedora AS base
 RUN dnf install -y --setopt=install_weak_deps=False \
         make git python3 diffutils findutils && dnf clean all
 WORKDIR /scst
 ENV PYTHONDONTWRITEBYTECODE=1
 
 COPY scripts/ci/install-analyzers /opt/scst-ci/
-
-# Extract the pinned package once; consumers copy only the assets they use.
-FROM base AS kernel-files
-RUN dnf install -y --setopt=install_weak_deps=False curl-minimal rpm cpio && dnf clean all
-COPY scripts/ci/kernel.env scripts/ci/kernel.SHA256SUMS /opt/scst-ci/
-RUN bash /opt/scst-ci/install-analyzers kernel
 
 FROM base AS kernel-build
 COPY --from=kernel-files /opt/kernel-devel.rpm /tmp/kernel-devel.rpm
