@@ -316,10 +316,12 @@ static const char *get_ch_state_name(enum rdma_ch_state s)
 /**
  * srpt_qp_event - QP event callback function
  * @event: Description of the event that occurred.
- * @ch: SRPT RDMA channel.
+ * @ctx: SRPT RDMA channel supplied as the QP context.
  */
-static void srpt_qp_event(struct ib_event *event, struct srpt_rdma_ch *ch)
+static void srpt_qp_event(struct ib_event *event, void *ctx)
 {
+	struct srpt_rdma_ch *ch = ctx;
+
 	pr_debug("QP event %d on ch=%p sess_name=%s-%d state=%s\n",
 		 event->event, ch, ch->sess_name, ch->qp->qp_num,
 		 get_ch_state_name(ch->state));
@@ -2284,8 +2286,8 @@ retry:
 
 	ib_req_notify_cq(ch->cq, IB_CQ_NEXT_COMP);
 
-	qp_init->qp_context = (void *)ch;
-	qp_init->event_handler = (void(*)(struct ib_event *, void*))srpt_qp_event;
+	qp_init->qp_context = ch;
+	qp_init->event_handler = srpt_qp_event;
 	qp_init->send_cq = ch->cq;
 	qp_init->recv_cq = ch->cq;
 	qp_init->sq_sig_type = IB_SIGNAL_REQ_WR;
