@@ -10,6 +10,9 @@
 """Check mechanically enforceable SCST code style rules in C sources."""
 
 import argparse
+import fcntl
+import fnmatch
+from importlib.metadata import version
 import json
 import os
 import subprocess
@@ -21,10 +24,6 @@ import tree_sitter as ts
 import tree_sitter_c
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lint_scope import select_sources  # noqa: E402
-from lint_common import entrypoint, log_path, parser_runtime, report_lock, show_log  # noqa: E402
-
 REPOSITORY = Path(__file__).resolve().parents[2]
 VISIBILITY = (b"SCST_KUNIT_VISIBLE", b"SCST_KUNIT_VISIBLE_INLINE", b"VISIBLE_IF_KUNIT")
 CONDITIONALS = {"preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"}
@@ -79,21 +78,57 @@ def check_source(source: bytes, parser: ts.Parser) -> list[Violation]:
     return violations
 
 
+def select_sources(files):
+    """Use the shared project scope for the independent SCST style check."""
+    project = Path(__file__).resolve().parents[1] / "policy/project.json"
+    policy = json.loads(project.read_text())
+    roots = [REPOSITORY / name for name in policy["scopes"]["sources"]]
+    excluded = [REPOSITORY / rule["path"] for rule in policy["exclude_directories"]]
+    suffixes = policy.get("source_suffixes", [".c", ".h"])
+
+    def eligible(path):
+        if path.suffix not in suffixes or not any(path.is_relative_to(root) for root in roots):
+            return False
+        if any(path.is_relative_to(root) for root in excluded):
+            return False
+        name = path.relative_to(REPOSITORY).as_posix()
+        return not any(fnmatch.fnmatchcase(name, rule["glob"]) for rule in policy["exclude_files"])
+
+    explicit = bool(files)
+    if not explicit:
+        result = subprocess.run(["git", "-C", REPOSITORY, "ls-files", "-z", "--",
+                                 *("*" + suffix for suffix in suffixes)],
+                                capture_output=True)
+        if result.returncode:
+            raise ValueError(f"Git source selection failed: {os.fsdecode(result.stderr).strip()}")
+        files = [REPOSITORY / os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
+    selected = set()
+    for path in files:
+        source = path.resolve()
+        if eligible(Path(os.path.abspath(path))) and eligible(source) and source.is_file():
+            selected.add(source)
+        elif explicit:
+            raise ValueError(f"{path}: not a project C source/header")
+    return sorted(selected)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("files", nargs="*", type=Path, metavar="FILE",
                     help="C source/header files; default: tracked project C sources and headers")
     args = ap.parse_args(argv)
 
-    with report_lock(REPOSITORY, "scs_lint"):
-        log = log_path(REPOSITORY, "scs_lint.log")
+    log = REPOSITORY / ".cache/lint/scs_lint.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        log.write_text("")
         report = {"tool": "scs_lint", "outcome": "incomplete", "exit_code": 2,
-                  "run_id": os.environ.get("SCST_LINT_RUN_ID"),
                   "remaining": 0, "selected_files": [], "checked_files": [],
-                  "diagnostics": [], "parser_runtime": parser_runtime()}
-        show_log(log)
+                  "diagnostics": [], "parser_runtime": {
+                      name: version(name) for name in ("tree-sitter", "tree-sitter-c")}}
         try:
-            paths = select_sources(REPOSITORY, args.files, "scs_lint")
+            paths = select_sources(args.files)
             report["selected_files"] = [path.relative_to(REPOSITORY).as_posix() for path in paths]
             parser = ts.Parser(ts.Language(tree_sitter_c.language()))
             with log.open("a") as output:
@@ -101,8 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                     for violation in check_source(path.read_bytes(), parser):
                         message = (f"{path}:{violation.line}:{violation.column}: error: "
                                    f"{violation.rule}: {violation.message}")
-                        if os.environ.get("LINT_DEFER_REPORTS") != "1":
-                            print(message)
+                        print(message)
                         output.write(message + "\n")
                         report["diagnostics"].append({"native": message, "rule": violation.rule})
                         report["remaining"] += 1
@@ -116,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(summary, file=sys.stderr)
                 output.write(summary + "\n")
             return status
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        except (OSError, ValueError, KeyError) as exc:
             message = f"scs_lint: {exc}"
             report["failures"] = [message]
             print(message, file=sys.stderr)
@@ -128,4 +162,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(entrypoint(main))
+    sys.exit(main())
