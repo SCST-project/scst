@@ -1863,7 +1863,7 @@ static void exec_verify(struct vdisk_cmd *vcmd, loff_t loff)
 
 	TRACE_ENTRY();
 
-	if (exec_fsync(vcmd) != 0)
+	if (dev->nullio || exec_fsync(vcmd) != 0)
 		goto out;
 
 	/*
@@ -1875,15 +1875,13 @@ static void exec_verify(struct vdisk_cmd *vcmd, loff_t loff)
 	 */
 
 	/* SEEK */
-	if (!dev->nullio) {
-		err = lseek64(fd, loff, 0/*SEEK_SET*/);
-		if (err != loff) {
-			PRINT_ERROR("lseek trouble %" PRId64 " != %" PRId64
-				" (errno %d)", (uint64_t)err,
-				(uint64_t)loff, errno);
-			set_cmd_error(vcmd, SCST_LOAD_SENSE(scst_sense_hardw_error));
-			goto out;
-		}
+	err = lseek64(fd, loff, 0/*SEEK_SET*/);
+	if (err != loff) {
+		PRINT_ERROR("lseek trouble %" PRId64 " != %" PRId64
+			" (errno %d)", (uint64_t)err,
+			(uint64_t)loff, errno);
+		set_cmd_error(vcmd, SCST_LOAD_SENSE(scst_sense_hardw_error));
+		goto out;
 	}
 
 	if (length == 0 && cmd->data_len != 0) {
@@ -1899,10 +1897,7 @@ static void exec_verify(struct vdisk_cmd *vcmd, loff_t loff)
 		TRACE_DBG("Verify: length %" PRId64 " - len_mem %" PRId64,
 			  length, len_mem);
 
-		if (!dev->nullio)
-			err = read(fd, (char *)mem_verify, len_mem);
-		else
-			err = len_mem;
+		err = read(fd, mem_verify, len_mem);
 		if (err < 0 || err < len_mem) {
 			PRINT_ERROR("read() returned %" PRId64 " from %" PRId64 " (errno %d)",
 				    (uint64_t)err, len_mem, errno);
