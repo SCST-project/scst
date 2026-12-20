@@ -162,9 +162,9 @@ struct iscsi_scsi_rsp_hdr {
 #define ISCSI_RESPONSE_COMMAND_COMPLETED	0x00
 #define ISCSI_RESPONSE_TARGET_FAILURE		0x01
 
+/* The response carries the sense payload separately from this fixed header. */
 struct iscsi_sense_data {
 	__be16 length;
-	u8  data[];
 } __packed;
 
 struct iscsi_task_mgt_hdr {
