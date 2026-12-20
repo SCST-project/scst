@@ -65,10 +65,9 @@ static struct lockdep_map scst_pool_dep_map =
 
 #ifndef CONFIG_SCST_NO_TOTAL_MEM_CHECKS
 static atomic_t sgv_pages_total = ATOMIC_INIT(0);
+static int sgv_hi_wmk;
 #endif
 
-/* Both read-only */
-static int sgv_hi_wmk;
 static int sgv_lo_wmk;
 
 static int sgv_max_local_pages, sgv_max_trans_pages;
@@ -1763,7 +1762,9 @@ int __init scst_sgv_pools_init(unsigned long mem_hwmark, unsigned long mem_lwmar
 	if (!sgv_pool_cachep)
 		goto out_err;
 
+#ifndef CONFIG_SCST_NO_TOTAL_MEM_CHECKS
 	sgv_hi_wmk = mem_hwmark;
+#endif
 	sgv_lo_wmk = mem_lwmark;
 
 	sgv_evaluate_local_max_pages();
