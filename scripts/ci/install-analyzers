@@ -20,7 +20,7 @@ extract_kernel()
             "$HERE/kernel.SHA256SUMS" | sha256sum --check
         mkdir kernel-package
         cd kernel-package
-        rpm2cpio "../$package" | cpio --extract --make-directories --quiet
+        rpm2archive -n - < "../$package" | tar -xf -
         mv "usr/src/kernels/$KERNEL_BUILD.x86_64" /opt/kernel
         test -s /opt/kernel/Module.symvers
         test -d /opt/kernel/scripts/coccinelle
@@ -102,4 +102,4 @@ case "${1:-}" in
 esac
 "$1" --version >> "/usr/local/share/scst-ci/$1-source.txt"
 sha256sum "$(command -v "$1")" >> "/usr/local/share/scst-ci/$1-source.txt"
-rm -rf "/opt/$1"
+rm -rf "/opt/${1:?}"
