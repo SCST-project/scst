@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "name": "scst",
+  "analyzers": [
+    "checkpatch",
+    "coccicheck",
+    "sparse",
+    "smatch",
+    "cppcheck",
+    "csa",
+    "clang-tidy"
+  ],
+  "modules": [
+    "scst",
+    "iscsi-scst",
+    "qla2x00t-32gbit",
+    "srpt",
+    "scst_local",
+    "fcst"
+  ],
+  "targets": {
+    "kernel": "kernel",
+    "userspace": "userspace"
+  },
+  "source_groups": {
+    "core": ["scst/src/scst_lib.c"],
+    "handlers": ["scst/src/dev_handlers/scst_user_main.c"],
+    "iscsi": ["iscsi-scst/kernel/iscsi.c"],
+    "iser": ["iscsi-scst/kernel/isert-scst/iser_pdu.c"],
+    "qla": ["qla2x00t-32gbit/qla2x00-target/scst_qla2xxx.c"],
+    "srpt": ["srpt/src/*.c"],
+    "local": ["scst_local/*.c"],
+    "fcst": ["fcst/*.c"],
+    "core-kunit": ["scst/src/kunit/**/*.c"],
+    "user-kunit": ["scst/src/dev_handlers/kunit/user/**/*.c"],
+    "vdisk-kunit": ["scst/src/dev_handlers/kunit/vdisk/**/*.c"],
+    "iscsi-kunit": ["iscsi-scst/kernel/kunit/**/*.c"],
+    "iser-kunit": ["iscsi-scst/kernel/isert-scst/kunit/**/*.c"],
+    "qla-kunit": ["qla2x00t-32gbit/qla2x00-target/kunit/**/*.c"],
+    "daemon": ["iscsi-scst/usr/iscsi_scstd.c"],
+    "admin": ["iscsi-scst/usr/iscsi_adm.c"],
+    "events": ["usr/events/*.c"],
+    "fileio": ["usr/fileio/*.c"],
+    "stpgd": ["usr/stpgd/*.c"]
+  },
+  "scopes": {
+    "sources": [
+      "scst/src",
+      "scst/include",
+      "iscsi-scst/kernel",
+      "iscsi-scst/include",
+      "qla2x00t-32gbit/qla2x00-target",
+      "srpt",
+      "scst_local",
+      "fcst",
+      "iscsi-scst/usr",
+      "usr"
+    ],
+    "module": [
+      "scst/src",
+      "scst/include",
+      "iscsi-scst/kernel",
+      "iscsi-scst/include",
+      "qla2x00t-32gbit/qla2x00-target",
+      "srpt",
+      "scst_local",
+      "fcst"
+    ]
+  },
+  "exclude_directories": [
+    {
+      "path": "iscsi-scst/conftest",
+      "reason": "Compiler capability probes are not ordinary product sources."
+    },
+    {
+      "path": "srpt/conftest",
+      "reason": "Compiler capability probes are not ordinary product sources."
+    }
+  ],
+  "exclude_files": [
+    {
+      "glob": "*.mod.c",
+      "reason": "Kbuild generates the module metadata."
+    }
+  ],
+  "diagnostic_dependencies": [
+    {
+      "directory": "qla2x00t-32gbit",
+      "reason": "The newer initiator/base driver is maintained upstream; only the SCST target is owned here."
+    }
+  ],
+  "build_variables": [
+    "KERNEL_BUILD",
+    "KVER",
+    "KUNIT_TEST",
+    "KUNIT_LABEL",
+    "CC",
+    "ARCH",
+    "CROSS_COMPILE"
+  ],
+  "ops": {
+    "commands": {
+      "build_context": {
+        "command": [
+          "python3",
+          "scripts/analysis.py",
+          "context"
+        ]
+      },
+      "compile_commands": {
+        "command": [
+          "python3",
+          "scripts/analysis.py",
+          "export",
+          "{scope}",
+          "{output}",
+          "{log}"
+        ],
+        "lock": ".osa-k/build.lock"
+      },
+      "kbuild_check": {
+        "command": [
+          "python3",
+          "scripts/analysis.py",
+          "check",
+          "{module}",
+          "{checker}"
+        ],
+        "lock": ".osa-k/build.lock"
+      }
+    }
+  },
+  "requirements": [
+    {
+      "analyzers": [
+        "sparse",
+        "smatch",
+        "csa",
+        "clang-tidy",
+        "cppcheck"
+      ],
+      "executable": "make"
+    }
+  ]
+}
