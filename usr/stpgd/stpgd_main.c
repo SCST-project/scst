@@ -359,12 +359,7 @@ static int stpg_event_loop(void)
 			case EBUSY:
 				TRACE_MGMT_DBG("SCST_EVENT_GET_NEXT_EVENT returned %d (%s)",
 					       res, strerror(res));
-	/*
-	 * This userspace switch uses the compiler-recognized fallthrough comment
-	 * without requiring the kernel-only fallthrough macro or a newer
-	 * compiler attribute.
-	 */
-	/* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
+	/* checkpatch-suppress PREFER_FALLTHROUGH ; Userspace compiler hint. */
 				/* fall through */
 			case EINTR:
 				continue;
@@ -395,12 +390,7 @@ again_poll:
 			case EAGAIN:
 				TRACE_MGMT_DBG("poll() returned %d (%s)",
 					       res, strerror(-res));
-	/*
-	 * This userspace switch uses the compiler-recognized fallthrough comment
-	 * without requiring the kernel-only fallthrough macro or a newer
-	 * compiler attribute.
-	 */
-	/* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
+	/* checkpatch-suppress PREFER_FALLTHROUGH ; Userspace compiler hint. */
 				/* fall through */
 			case EINTR:
 				goto again_poll;

@@ -793,6 +793,8 @@ void *main_loop(void *arg)
 #define MULTI_CMDS_CNT 2
 	struct {
 		struct scst_user_reply_cmd replies[MULTI_CMDS_CNT];
+		/* The following array provides storage for multi_cmd.cmds[]. */
+		/* NOLINTNEXTLINE(clang-diagnostic-gnu-variable-sized-type-not-at-end) */
 		struct scst_user_get_multi multi_cmd;
 		struct scst_user_get_cmd cmds[MULTI_CMDS_CNT];
 	} multi;

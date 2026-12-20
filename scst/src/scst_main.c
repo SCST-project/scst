@@ -924,7 +924,7 @@ int scst_suspend_activity(unsigned long timeout)
 
 	TRACE_ENTRY();
 
-	/* NOLINTNEXTLINE(bugprone-branch-clone) Lockdep expands differently across configs. */
+	/* NOLINTNEXTLINE(bugprone-branch-clone) ; Lockdep expands differently across configs. */
 	rwlock_acquire_read(&scst_suspend_dep_map, 0, 0, _RET_IP_);
 
 	if (timeout != SCST_SUSPEND_TIMEOUT_UNLIMITED) {
@@ -1005,7 +1005,7 @@ out_up:
 	mutex_unlock(&scst_suspend_mutex);
 
 out:
-	/* NOLINTNEXTLINE(bugprone-branch-clone) Both lockdep hooks can compile away. */
+	/* NOLINTNEXTLINE(bugprone-branch-clone) ; Both lockdep hooks can compile away. */
 	if (res == 0)
 		lock_acquired(&scst_suspend_dep_map, _RET_IP_);
 	else

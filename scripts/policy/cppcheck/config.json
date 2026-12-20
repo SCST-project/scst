@@ -1,0 +1,337 @@
+{
+  "scope": "sources",
+  "coverage": "Kernel objects and individually compiled programs with reviewed external header omissions.",
+  "required_coverage": [
+    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+    "core-kunit", "user-kunit", "vdisk-kunit",
+    "iscsi-kunit", "iser-kunit", "qla-kunit",
+    "daemon", "admin", "events", "fileio", "stpgd"
+  ],
+  "enabled": [
+    "warning",
+    "style",
+    "performance",
+    "portability",
+    "information"
+  ],
+  "inconclusive": true,
+  "check_level": "exhaustive",
+  "enable_unused_functions_in_full_project": true,
+  "profiles": [
+    {
+      "name": "kernel",
+      "roots": [
+        "scst/src",
+        "scst/include",
+        "iscsi-scst/kernel",
+        "iscsi-scst/include",
+        "qla2x00t-32gbit/qla2x00-target",
+        "srpt",
+        "scst_local",
+        "fcst"
+      ],
+      "build": {
+        "target": "kernel",
+        "libraries": [
+          "gnu",
+          {
+            "model": "kernel"
+          }
+        ],
+        "forced_include": {
+          "model": "macros",
+          "when_exists": "scst/include/scst.h"
+        }
+      }
+    },
+    {
+      "name": "userspace",
+      "roots": [
+        "iscsi-scst/usr",
+        "usr/events",
+        "usr/fileio",
+        "usr/stpgd"
+      ],
+      "shared_headers": [
+        "scst/include",
+        "iscsi-scst/include",
+        "usr/include"
+      ],
+      "build": {
+        "target": "userspace",
+        "libraries": [
+          "gnu",
+          "posix"
+        ],
+        "source_macros": [
+          "LINUX_VERSION_CODE",
+          "KERNEL_VERSION",
+          "LINUX_VERSION_MAJOR",
+          "LINUX_VERSION_PATCHLEVEL",
+          "LINUX_VERSION_SUBLEVEL",
+          "__BYTE_ORDER",
+          "__LITTLE_ENDIAN",
+          "__BIG_ENDIAN",
+          "__PDP_ENDIAN"
+        ]
+      }
+    }
+  ],
+  "models": [
+    {
+      "name": "kernel",
+      "path": "scripts/cppcheck/kernel.cfg",
+      "reason": "Model kernel functions used by SCST."
+    },
+    {
+      "name": "macros",
+      "path": "scripts/cppcheck/kernel.h",
+      "reason": "Keep loop and callback bodies visible without parsing kernel implementation headers."
+    }
+  ],
+  "unmatched_inline_advice": {
+    "enabled": true,
+    "reason": "An inventoried declaration with a validated diagnostic ID may be inactive in this build configuration. Retain the native notice; never waive frontend or coverage failures."
+  },
+  "omitted_system_headers": [
+    {
+      "profiles": [
+        "kernel"
+      ],
+      "source_roots": [
+        "scst/src",
+        "scst/include",
+        "iscsi-scst/kernel",
+        "iscsi-scst/include",
+        "qla2x00t-32gbit/qla2x00-target",
+        "srpt",
+        "scst_local",
+        "fcst",
+        "qla2x00t-32gbit"
+      ],
+      "dependency_headers": [],
+      "headers": [
+        "asm/byteorder.h",
+        "asm/checksum.h",
+        "asm/div64.h",
+        "asm/msr.h",
+        "generated/autoconf.h",
+        "generated/utsrelease.h",
+        "kunit/static_stub.h",
+        "kunit/test.h",
+        "kunit/visibility.h",
+        "linux/aio.h",
+        "linux/atomic.h",
+        "linux/bio.h",
+        "linux/bitmap.h",
+        "linux/bitops.h",
+        "linux/blk-integrity.h",
+        "linux/blk-mq.h",
+        "linux/blkdev.h",
+        "linux/bsg-lib.h",
+        "linux/btree.h",
+        "linux/bug.h",
+        "linux/cdev.h",
+        "linux/cdrom.h",
+        "linux/completion.h",
+        "linux/cpumask.h",
+        "linux/crc-t10dif.h",
+        "linux/crc32c.h",
+        "linux/ctype.h",
+        "linux/debugfs.h",
+        "linux/delay.h",
+        "linux/device.h",
+        "linux/dlm.h",
+        "linux/dma-mapping.h",
+        "linux/dmapool.h",
+        "linux/err.h",
+        "linux/errno.h",
+        "linux/eventpoll.h",
+        "linux/export.h",
+        "linux/falloc.h",
+        "linux/fcntl.h",
+        "linux/file.h",
+        "linux/firmware.h",
+        "linux/freezer.h",
+        "linux/fs.h",
+        "linux/hash.h",
+        "linux/hex.h",
+        "linux/highmem.h",
+        "linux/in.h",
+        "linux/in6.h",
+        "linux/init.h",
+        "linux/interrupt.h",
+        "linux/iocontext.h",
+        "linux/ip.h",
+        "linux/jiffies.h",
+        "linux/kernel.h",
+        "linux/kmod.h",
+        "linux/kobject.h",
+        "linux/kobject_ns.h",
+        "linux/kref.h",
+        "linux/kthread.h",
+        "linux/ktime.h",
+        "linux/limits.h",
+        "linux/list.h",
+        "linux/lockdep.h",
+        "linux/math64.h",
+        "linux/mempool.h",
+        "linux/mm.h",
+        "linux/mman.h",
+        "linux/module.h",
+        "linux/moduleparam.h",
+        "linux/mount.h",
+        "linux/mutex.h",
+        "linux/namei.h",
+        "linux/net.h",
+        "linux/nvme-fc-driver.h",
+        "linux/nvme-fc.h",
+        "linux/nvme.h",
+        "linux/overflow.h",
+        "linux/pagemap.h",
+        "linux/pci.h",
+        "linux/percpu-refcount.h",
+        "linux/poll.h",
+        "linux/preempt.h",
+        "linux/ratelimit.h",
+        "linux/rcupdate.h",
+        "linux/rtnetlink.h",
+        "linux/sbitmap.h",
+        "linux/scatterlist.h",
+        "linux/sched.h",
+        "linux/sched/signal.h",
+        "linux/sched/task_stack.h",
+        "linux/shrinker.h",
+        "linux/slab.h",
+        "linux/socket.h",
+        "linux/spinlock.h",
+        "linux/stdarg.h",
+        "linux/stddef.h",
+        "linux/string.h",
+        "linux/syscalls.h",
+        "linux/sysfs.h",
+        "linux/t10-pi.h",
+        "linux/time.h",
+        "linux/timer.h",
+        "linux/types.h",
+        "linux/uaccess.h",
+        "linux/uio.h",
+        "linux/unaligned.h",
+        "linux/unistd.h",
+        "linux/usb/quirks.h",
+        "linux/version.h",
+        "linux/vmalloc.h",
+        "linux/wait.h",
+        "linux/workqueue.h",
+        "linux/writeback.h",
+        "net/net_namespace.h",
+        "net/sock.h",
+        "net/tcp.h",
+        "net/tcp_states.h",
+        "rdma/ib_cache.h",
+        "rdma/ib_cm.h",
+        "rdma/ib_mad.h",
+        "rdma/ib_sa.h",
+        "rdma/ib_verbs.h",
+        "rdma/rdma_cm.h",
+        "scsi/fc/fc_els.h",
+        "scsi/fc/fc_fs.h",
+        "scsi/fc_frame.h",
+        "scsi/libfc.h",
+        "scsi/scsi.h",
+        "scsi/scsi_bsg_fc.h",
+        "scsi/scsi_cmnd.h",
+        "scsi/scsi_device.h",
+        "scsi/scsi_driver.h",
+        "scsi/scsi_eh.h",
+        "scsi/scsi_host.h",
+        "scsi/scsi_tcq.h",
+        "scsi/scsi_transport_fc.h",
+        "scsi/sg.h",
+        "scsi/srp.h",
+        "target/target_core_base.h",
+        "uapi/scsi/fc/fc_els.h"
+      ],
+      "reason": "Analyze project code with selected compiler configuration and native API models; the bodies of these exact system headers are outside coverage."
+    },
+    {
+      "profiles": [
+        "kernel"
+      ],
+      "source_roots": [
+        "scst/src",
+        "scst/include"
+      ],
+      "dependency_headers": [],
+      "headers": [
+        "linux/fs_struct.h"
+      ],
+      "reason": "scoped_with_init_fs() is modeled in scripts/cppcheck/kernel.h to retain the scoped body and early returns; kernel FS context switching and cleanup are outside coverage."
+    },
+    {
+      "profiles": [
+        "userspace"
+      ],
+      "source_roots": [
+        "usr",
+        "iscsi-scst/usr",
+        "scst/include",
+        "iscsi-scst/include"
+      ],
+      "dependency_headers": [],
+      "headers": [
+        "arpa/inet.h",
+        "asm/types.h",
+        "assert.h",
+        "byteswap.h",
+        "ctype.h",
+        "dirent.h",
+        "endian.h",
+        "errno.h",
+        "fcntl.h",
+        "getopt.h",
+        "ifaddrs.h",
+        "inttypes.h",
+        "limits.h",
+        "linux/if_alg.h",
+        "linux/netlink.h",
+        "linux/types.h",
+        "linux/unistd.h",
+        "linux/version.h",
+        "malloc.h",
+        "netdb.h",
+        "netinet/in.h",
+        "netinet/ip.h",
+        "netinet/tcp.h",
+        "poll.h",
+        "pthread.h",
+        "scsi/scsi.h",
+        "search.h",
+        "signal.h",
+        "stdarg.h",
+        "stdbool.h",
+        "stddef.h",
+        "stdint.h",
+        "stdio.h",
+        "stdlib.h",
+        "string.h",
+        "strings.h",
+        "sys/ioctl.h",
+        "sys/param.h",
+        "sys/socket.h",
+        "sys/stat.h",
+        "sys/syscall.h",
+        "sys/time.h",
+        "sys/types.h",
+        "sys/uio.h",
+        "sys/un.h",
+        "sys/user.h",
+        "sys/wait.h",
+        "syslog.h",
+        "time.h",
+        "unistd.h"
+      ],
+      "reason": "Analyze project code with selected compiler configuration and native API models; the bodies of these exact system headers are outside coverage."
+    }
+  ]
+}

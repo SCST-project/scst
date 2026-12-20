@@ -1,0 +1,214 @@
+{
+  "scope": "sources",
+  "coverage": "Clang defaults and native core and Unix checks on each compiler action.",
+  "required_coverage": [
+    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+    "core-kunit", "user-kunit", "vdisk-kunit",
+    "iscsi-kunit", "iser-kunit", "qla-kunit",
+    "daemon", "admin", "events", "fileio", "stpgd"
+  ],
+  "checkers": [
+    "core",
+    "unix.Malloc"
+  ],
+  "anchors": [
+    {
+      "origin": "project",
+      "file": "iscsi-scst/kernel/iscsi.c",
+      "rule": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '-' is a garbage value",
+      "source": [
+        "list_for_each_entry_safe(rsp, t, &cmds_list, write_list_entry) {"
+      ],
+      "reason": "On the empty path LIST_HEAD sets both links to the sentinel. The iterator computes the container address without entering the loop."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/isns.c",
+      "rule": "core.uninitialized.Branch",
+      "message": "Branch condition evaluates to a garbage value",
+      "source": [
+        "switch (lss.sa.sa_family) {"
+      ],
+      "reason": "isns_get_ip returns on getsockname or getnameinfo failure. The connected Internet socket supplies the address family on success."
+    },
+    {
+      "origin": "project",
+      "file": "usr/fileio/common.c",
+      "rule": "core.uninitialized.Branch",
+      "message": "Branch condition evaluates to a garbage value",
+      "source": [
+        "switch (cmd->subcode) {"
+      ],
+      "reason": "The reported path switches from the multi-command ioctl to single-command dispatch. Only startup option parsing writes use_multi, before the worker starts."
+    },
+    {
+      "origin": "kernel",
+      "file": "arch/x86/include/asm/paravirt.h",
+      "rule": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "source": [
+        "return PVOP_ALT_CALLEE0(unsigned long, pv_ops, irq.save_fl, \"pushf; pop %%rax\","
+      ],
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    },
+    {
+      "origin": "kernel",
+      "file": "arch/x86/include/asm/paravirt.h",
+      "rule": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "source": [
+        "PVOP_ALT_VCALLEE0(pv_ops, irq.irq_disable, \"cli\", ALT_NOT_XEN);"
+      ],
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    },
+    {
+      "origin": "kernel",
+      "file": "arch/x86/include/asm/paravirt.h",
+      "rule": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "source": [
+        "PVOP_ALT_VCALLEE0(pv_ops, irq.irq_enable, \"sti\", ALT_NOT_XEN);"
+      ],
+      "reason": "The paravirtual IRQ operation uses x86 inline assembly with register outputs outside the analyzer model."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/kernel/iscsi.c",
+      "rule": "core.uninitialized.Assign",
+      "message": "Assigned value is uninitialized",
+      "source": [
+        "list_for_each_entry_safe(rsp, t, &cmds_list, write_list_entry) {"
+      ],
+      "reason": "LIST_HEAD initializes both links. On the reported empty path the safe iterator reaches its sentinel without visiting an element."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/kernel/isert-scst/iser_pdu.c",
+      "rule": "core.NullDereference",
+      "message": "Access to field 'wr' results in a dereference of a null pointer (loaded from variable 'first_pdu')",
+      "source": [
+        "err = isert_post_recv(isert_conn, &first_pdu->wr[0], to_alloc);"
+      ],
+      "reason": "QueuedCommands is clamped before assignment. Twice that depth plus 32 is positive, and allocation failures leave before posting the list."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/chap.c",
+      "rule": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '%' is a garbage value",
+      "source": [
+        "conn->auth.chap.challenge_size = random % (CHAP_CHALLENGE_MAX / 2) + CHAP_CHALLENGE_MAX / 2;"
+      ],
+      "reason": "chap_rand returns a negative errno on open or read failure, and succeeds only after filling the entire value."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/isns.c",
+      "rule": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "source": [
+        "list_del(&ini->ilist);"
+      ],
+      "reason": "list_del calls remque before free. The next iteration reads the updated head."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/isns.c",
+      "rule": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '==' is a garbage value",
+      "source": [
+        "if (lss.sa.sa_family == AF_INET6)"
+      ],
+      "reason": "getsockname succeeded on this bound Internet socket and filled the family before its port is selected."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/target.c",
+      "rule": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '!=' is a garbage value",
+      "source": [
+        "if (ss2.ss_family != family)"
+      ],
+      "reason": "Successful getsockname and getnameinfo precede the family comparison on this listening socket."
+    },
+    {
+      "origin": "project",
+      "file": "iscsi-scst/usr/target.c",
+      "rule": "core.UndefinedBinaryOperatorResult",
+      "message": "The left operand of '==' is a garbage value",
+      "source": [
+        "if (sa.sa.sa_family == AF_INET6)"
+      ],
+      "reason": "getsockname filled the Internet socket address and getnameinfo succeeded before the redirect address is formatted."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/dev_handlers/scst_vdisk_main.c",
+      "rule": "core.CallAndMessage",
+      "message": "1st function call argument is an uninitialized value",
+      "source": [
+        "q = bdev_get_queue(bdev_desc.bdev);"
+      ],
+      "reason": "The device backend type is fixed at creation. The file-open path cannot become the block backend across sysfs_create_file."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/scst_event.c",
+      "rule": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "source": [
+        "* The release helper unlinks the queued entry before freeing it. The next",
+        "* iteration loads the updated head under scst_event_mutex.",
+        "*/",
+        "scst_release_event_entry(e);"
+      ],
+      "reason": "The release helper unlinks the queued entry before freeing it. The next iteration loads the updated head under scst_event_mutex."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/scst_event.c",
+      "rule": "unix.Malloc",
+      "message": "Use of memory after it is released",
+      "source": [
+        "* The release helper unlinks the processing entry before freeing it. The next",
+        "* iteration loads the updated head under scst_event_mutex.",
+        "*/",
+        "scst_release_event_entry(e);"
+      ],
+      "reason": "The release helper unlinks the processing entry before freeing it. The next iteration loads the updated head under scst_event_mutex."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/scst_lib.c",
+      "rule": "core.CallAndMessage",
+      "message": "1st function call argument is an uninitialized value",
+      "source": [
+        "res = bdev_nr_bytes(bdev_desc.bdev);"
+      ],
+      "reason": "The IS_ERR path returns PTR_ERR, which is nonzero. A successful open initializes bdev_desc.bdev."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/scst_lib.c",
+      "rule": "core.NullDereference",
+      "message": "Dereference of null pointer",
+      "source": [
+        "list_for_each_entry(cmd, &sess->sess_cmd_list,"
+      ],
+      "reason": "The list cursor visits linked commands under sess_list_lock. A NULL exclusion cannot equal a linked command."
+    },
+    {
+      "origin": "project",
+      "file": "scst/src/scst_lib.c",
+      "rule": "core.NullDereference",
+      "message": "Dereference of null pointer",
+      "source": [
+        "* through the device list under dev_lock.",
+        "*/",
+        "list_for_each_entry(tgt_dev, &dev->dev_tgt_dev_list,"
+      ],
+      "reason": "A linked target device cannot equal a NULL exclusion. The list iterator advances through the device list under dev_lock."
+    }
+  ]
+}

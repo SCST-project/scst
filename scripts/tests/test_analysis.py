@@ -172,3 +172,33 @@ class BuildOperations(unittest.TestCase):
         kernel.assert_not_called()
         self.assertEqual(json.loads(output.read_text()),
                          dict(scope="userspace", commands=[dict(target="userspace", entry=entry)]))
+
+
+class Policy(unittest.TestCase):
+    def test_each_analyzer_requires_its_full_source_selection(self):
+        project = json.loads(analysis.PROJECT.read_text())
+        modules = ["core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+                   "core-kunit", "user-kunit", "vdisk-kunit", "iscsi-kunit", "iser-kunit", "qla-kunit"]
+        programs = ["daemon", "admin", "events", "fileio", "stpgd"]
+        kernel = ["sparse", "smatch"]
+        mixed = ["cppcheck", "csa", "clang-tidy", "checkpatch", "coccicheck"]
+        self.assertCountEqual(project["analyzers"], kernel + mixed)
+        self.assertCountEqual(project["source_groups"], modules + programs)
+        for tool in kernel + mixed:
+            with self.subTest(tool=tool):
+                path = analysis.PROJECT.parent / tool / "config.json"
+                names = json.loads(path.read_text())["required_coverage"]
+                self.assertCountEqual(names, modules if tool in kernel else modules + programs)
+
+    def test_project_anchors_are_unique_and_still_present(self):
+        for tool in ("csa", "clang-tidy"):
+            path = analysis.PROJECT.parent / tool / "config.json"
+            for item in json.loads(path.read_text())["anchors"]:
+                if item["origin"] != "project":
+                    continue
+                with self.subTest(tool=tool, file=item["file"], rule=item["rule"]):
+                    lines = (analysis.ROOT / item["file"]).read_text().splitlines()
+                    lines = [line.strip() for line in lines]
+                    excerpt = item["source"]
+                    self.assertEqual(sum(lines[i:i + len(excerpt)] == excerpt
+                                         for i in range(len(lines))), 1)

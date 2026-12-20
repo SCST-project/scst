@@ -1088,12 +1088,7 @@ static void cmnd_exec_login(struct connection *conn)
 			login_start(conn);
 			if (rsp->status_class)
 				return;
-			/*
-			 * This userspace switch uses the compiler-recognized
-			 * fallthrough comment without requiring the kernel-only
-			 * fallthrough macro or a newer compiler attribute.
-			 */
-			/* checkpatch-suppress PREFER_FALLTHROUGH ; See the contract above. */
+			/* checkpatch-suppress PREFER_FALLTHROUGH ; Userspace compiler hint. */
 			/* else fall through */
 		case STATE_SECURITY:
 			text_scan_security(conn);

@@ -165,20 +165,17 @@ help:
 		'  tags                          make tags' \
 		'  cov-build                     make coverity build' \
 		'  shellcheck                    check Bash scripts' \
-		'  analyzer-policy               show shared analyzer input policy (no analysis)' \
-		'  ANALYZER                      policy to show (default: common)' \
-		'  ANALYZER_FORMAT=text|json     policy output format (default: text)' \
-		'  sparse, smatch                analyze configured modules through Kbuild' \
-		'  coccicheck                    run kernel Coccinelle report rules' \
-		'  clang, clang-tidy             run Clang Static Analyzer or clang-tidy on configured C code' \
-		'  cppcheck                      analyze fresh kernel and userspace build contexts' \
+		'  OSA_K=path                    OSA-K executable (default: osa-k on PATH)' \
+		'  analyzer-policy               show OSA-K policy for ANALYZER (default: all)' \
+		'  sparse, smatch                analyze modules and KUnit through Kbuild' \
+		'  coccicheck, checkpatch        check maintained C sources and headers' \
+		'  csa, clang-tidy, cppcheck     analyze modules and userspace programs' \
 		'  compile-commands              export configured compiler commands for tools/editors' \
 		'  COMPILE_COMMANDS=path         database output (default: compile_commands.json)' \
-		'  all-lint                      run every analyzer (use make -k to continue on findings)' \
-		'  checkpatch                    check C source/header style, including KUnit' \
+		'  all-lint                      run SCST style and the full OSA-K suite' \
 		'  scs_lint                      check SCST code style rules (doc/scs.md)' \
-		'  lint-test                     test shared analyzer tooling (no modules)' \
-		'  analyzer-tests                test tooling and models with native analyzers' \
+		'  lint-test                     test SCST build operations and validate policy' \
+		'  analyzer-tests                exercise SCST models through OSA-K' \
 		'  all                           make all' \
 		'  clean                         clean files' \
 		'  extraclean                    clean + clean dependencies' \
@@ -272,37 +269,25 @@ cov-build:
 shellcheck:
 	scripts/source/run-shellcheck
 
-.PHONY: analyzer-policy
-analyzer-policy:
-	@$(PYTHON) -B scripts/analyzer_policy.py show "$(or $(ANALYZER),common)" --format="$(or $(ANALYZER_FORMAT),text)"
-
-.PHONY: sparse smatch lint-kbuild
-sparse smatch: export SCST_LINT_KDIR := $(KDIR)
-sparse smatch:
-	+@$(PYTHON) -B scripts/analyzer_run.py $@
-
-.PHONY: coccicheck
-coccicheck: export SCST_LINT_KDIR := $(KDIR)
-coccicheck:
-	+@$(PYTHON) -B scripts/analyzer_run.py $@
-
-.PHONY: checkpatch
-checkpatch: export SCST_LINT_KDIR := $(KDIR)
-checkpatch:
-	@$(PYTHON) -B scripts/analyzer_run.py $@
-
-.PHONY: scs_lint scs-lint-test
-scs_lint:
-	@scripts/scs_lint/run_scs_lint.sh
-
-scs-lint-test:
-	@uv run --no-project scripts/scs_lint/test_scs_lint.py
-
-.PHONY: compile-commands compile-commands-cli cppcheck clang clang-tidy
+OSA_K ?= osa-k
+OSA_K_TOOLS := sparse smatch coccicheck checkpatch csa clang-tidy cppcheck
+OSA_K_PROJECT := --config-dir scripts/policy --project scst
 COMPILE_COMMANDS ?= $(CURDIR)/compile_commands.json
-compile-commands: export SCST_LINT_KDIR := $(KDIR)
+
+.PHONY: $(OSA_K_TOOLS) all-lint analyzer-policy compile-commands compile-commands-cli
+$(OSA_K_TOOLS) all-lint compile-commands: export KERNEL_BUILD := $(abspath $(KDIR))
+$(OSA_K_TOOLS) all-lint: export TARGET_KERNEL_RELEASE := $(KVER)
+$(OSA_K_TOOLS) all-lint compile-commands: export CC := $(CC)
+$(OSA_K_TOOLS) all-lint:
+	@"$(OSA_K)" run $(if $(filter all-lint,$@),all,$@) $(OSA_K_PROJECT) --require-coverage --audit
+
+all-lint: scs_lint
+
+analyzer-policy:
+	@"$(OSA_K)" policy show $(or $(ANALYZER),all) $(OSA_K_PROJECT)
+
 compile-commands:
-	+@$(PYTHON) -B scripts/compile_commands.py --output "$(COMPILE_COMMANDS)"
+	@"$(OSA_K)" project compile-commands $(OSA_K_PROJECT) --output "$(COMPILE_COMMANDS)"
 
 compile-commands-cli:
 	+$(MAKE) -C scst/src ../include/scst_itf_ver.h
@@ -312,33 +297,20 @@ compile-commands-cli:
 	+$(MAKE) -C usr/stpgd compile-commands
 	+$(MAKE) -C usr/events compile-commands
 
-cppcheck clang clang-tidy: export SCST_LINT_KDIR := $(KDIR)
-cppcheck: export SCST_LINT_CC := $(CC)
-cppcheck clang clang-tidy:
-	+@$(PYTHON) -B scripts/analyzer_run.py $@
+.PHONY: scs_lint scs-lint-test lint-test analyzer-tests
+scs_lint:
+	@scripts/scs_lint/run_scs_lint.sh
 
-# Preserve dependency order. The newer QLogic base is compiled for its target
-# module, but only sources selected by analyzer policy reach the checker.
-lint-kbuild:
-	+$(MAKE) -C $(SCST_DIR)
-	+$(MAKE) -C $(ISCSI_DIR) mods
-	+$(MAKE) -C $(NEW_QLA_DIR) BUILD_2X_MODULE=y
-	+$(MAKE) -C $(SRP_DIR)
-	+$(MAKE) -C $(SCST_LOCAL_DIR)
-	+$(MAKE) -C $(FCST_DIR)
+scs-lint-test:
+	@uv run --no-project scripts/scs_lint/test_scs_lint.py
 
-.PHONY: lint-test
 lint-test:
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s scripts/tests -v
+	@"$(OSA_K)" project validate $(OSA_K_PROJECT) --check-ops
+	@$(PYTHON) -B -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-.PHONY: analyzer-tests
-ANALYZER_TEST_GROUP ?= all
-analyzer-tests: export SCST_LINT_KDIR := $(KDIR)
+analyzer-tests: export OSA_K := $(OSA_K)
 analyzer-tests:
-	+@$(PYTHON) -B scripts/analyzer_tests.py --group "$(ANALYZER_TEST_GROUP)"
-
-.PHONY: all-lint
-all-lint: sparse smatch coccicheck cppcheck clang clang-tidy checkpatch scs_lint
+	@$(PYTHON) -B -m unittest discover -s scripts/tests -p 'native_*.py' -v
 
 all clean extraclean install uninstall:
 	if [ $@ = extraclean ]; then rm -f TAGS tags cscope.out; fi
