@@ -8,4 +8,25 @@
 # with the same names set
 #
 
-echo $SCST_ALUA_STATE >/sys/kernel/scst_tgt/device_groups/$SCST_DEVICE_GROUP/target_groups/$SCST_TARGET_GROUP/state
+state=/sys/kernel/scst_tgt/device_groups/$SCST_DEVICE_GROUP/target_groups/$SCST_TARGET_GROUP/state
+EAGAIN="Resource temporarily unavailable"
+
+if err="$(LC_ALL=C; (echo "$SCST_ALUA_STATE" >"$state") 2>&1)"; then
+	exit 0
+elif [ "${err/*: }" != "$EAGAIN" ]; then
+	echo "$err" >&2
+	exit 1
+fi
+
+# EAGAIN: the kernel stopped waiting for the change after 15 seconds, but the
+# change goes on. The target group's state is set only when the change has
+# completed, so wait for it to show the requested state. Poll often, since
+# stpgd's default timeout is 17 seconds.
+while true; do
+	if ! cur="$(LC_ALL=C head -n 1 "$state" 2>&1)"; then
+		echo "$cur" >&2
+		exit 1
+	fi
+	[ "$cur" = "$SCST_ALUA_STATE" ] && exit 0
+	sleep 0.1
+done
