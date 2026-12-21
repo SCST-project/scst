@@ -35,8 +35,8 @@ jobs:
           enable-cache: false
       - name: Test SCST style rules
         run: make scs-lint-test
-      - name: Run make scs_lint
-        run: make scs_lint
+      - name: Run SCST linters
+        run: make lint
       - name: Save complete analyzer evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -11,7 +11,7 @@
 | `policy/` | OSA-K project, analyzer choices, coverage and diagnostic policies. |
 | `coccinelle/`, `cppcheck/` | SCST parser and kernel API models. |
 | `sparse_smatch/patches/` | Smatch frontend fix for kernel headers. |
-| `scs_lint/` | SCST code style rules (`make scs_lint`); see [SCS](../doc/scs.md). |
+| `scs_lint/` | [SCST code style rules](../doc/scs.md) (`make scs_lint`). |
 | `tests/` | Build operation and native model fixtures. |
 
 Use Make targets from the repository root unless a component workflow says
@@ -58,59 +58,55 @@ recorded in `HEAD`. Check newly added or renamed paths explicitly before
 committing; sourced libraries, POSIX shell scripts, and callers outside
 `scripts/` also need the checks described there.
 
+## SCST linters
+
+`make lint` runs the project's own linters locally and in CI.
+OSA-K and `make shellcheck` run separately.
+
+- `scs_lint` checks [SCST code style](../doc/scs.md) in all preprocessor
+  branches of tracked project C files and headers. It uses `uv`, Python 3.11+
+  and Tree-sitter. Reports go to `.cache/lint/scs_lint.{log,json}`.
+  Use `scripts/scs_lint/run_scs_lint.sh path/to/file.c` for specific files
+  and `make scs-lint-test` to test the checker.
+
 ## Local analysis
 
 Use the current `main` branch of [OSA-K](https://github.com/lnocturno/osa-k).
-Run these commands from the SCST root with Git and Python 3.14 or newer
-(including `compression.zstd`) available.
+Install [the dependencies for your analyzers](https://github.com/lnocturno/osa-k/blob/main/doc/INSTALLATION.md),
+including Git and Python 3.14+ with `compression.zstd`. From the SCST root,
+fetch Checkpatch from Linux `master` as CI does and check the full source scope.
 
 ```sh
 git clone --depth 1 --branch main https://github.com/lnocturno/osa-k.git ../osa-k
 export OSA_K="$PWD/../osa-k/osa-k"
-make lint-test
-make analyzer-policy ANALYZER=checkpatch
+snapshot=$(mktemp -d)/checkpatch
+"$OSA_K" fetch checkpatch --revision master --output "$snapshot"
+export CHECKPATCH_PATH="$snapshot/scripts"
+"$OSA_K" run checkpatch --config-dir scripts/policy --project scst --require-coverage --audit
 ```
 
-Update an existing checkout with `git -C ../osa-k pull --ff-only`. Make
-defaults to `osa-k` on PATH. The kit runs the analyzers and owns report
-formats, policy validation and diagnostic matching. See its
-[installation guide](https://github.com/lnocturno/osa-k/blob/main/doc/INSTALLATION.md)
-for native dependencies.
+For an existing checkout, use `git -C ../osa-k pull --ff-only` instead
+of cloning. Replace `checkpatch` in the last command with `coccicheck`,
+`sparse`, `smatch`, `cppcheck`, `csa` or `clang-tidy`. To run them all,
+[prepare a kernel build tree](#scope-and-builds) and select the Linux rules.
 
 ```sh
-"$OSA_K" project validate --config-dir scripts/policy --project scst --format json
-"$OSA_K" project plan --config-dir scripts/policy --project scst --format json
-"$OSA_K" project probe --config-dir scripts/policy --project scst
+export KDIR=/path/to/kernel/build BUILD_JOBS=8
+export COCCINELLE_DIR=/path/to/linux/scripts/coccinelle
+"$OSA_K" run all --config-dir scripts/policy --project scst --require-coverage --audit
 ```
 
-Validation lists the declared variable names in `build_variables`. Use
-`checks.<tool>.max_jobs` in the plan to budget workers. Checkpatch uses
-one worker. A null limit leaves the budget to the caller. The probe
-checks tool availability.
+`KDIR` selects the kernel tree for SCST builds. OSA-K looks for Checkpatch
+and Coccinelle rules under `$KERNEL_BUILD/scripts` or in installed kernel trees.
+`CHECKPATCH_PATH` and `COCCINELLE_DIR` override that search.
+See [analyzer options](https://github.com/lnocturno/osa-k/blob/main/doc/ANALYZERS.md)
+for individual files, rules and tool requirements.
 
-| Make target | Inputs and requirements |
+| Make target | Purpose |
 | --- | --- |
-| `checkpatch` | Maintained C files and headers. Provide Perl and the Linux scripts with their data files in `CHECKPATCH_PATH`. |
-| `coccicheck` | The same sources. Provide `spatch` with Python support, `cpp`, access to `pidfd_open` and Linux rules in `COCCINELLE_DIR`. |
-| `sparse`, `smatch` | Kbuild runs each checker on kernel sources, including KUnit. Set `SMATCH_DATA_DIR` if Smatch's data files are outside its search path. |
-| `cppcheck`, `csa`, `clang-tidy` | Kernel and userspace compilation commands. Install Cppcheck 2.22 or newer, Clang, or clang-tidy with PyYAML and LibYAML as appropriate. |
-| `all-lint` | Run SCST code style and all seven tools. The kit shares one compiler export across the three compilation database consumers. |
+| `analyzer-policy` | Show all SCST policies or select one with `ANALYZER=cppcheck`. |
 | `lint-test` | Validate project operations and run isolated build and policy tests. |
 | `analyzer-tests` | Exercise SCST's Cppcheck and Coccinelle models in temporary Git projects with a C compiler and both tools. |
-
-For a standalone Checkpatch run, fetch a snapshot with its dictionaries
-and documentation into a fresh directory.
-
-```sh
-work=$(mktemp -d)
-"$OSA_K" fetch checkpatch --revision master --output "$work/checkpatch"
-export CHECKPATCH_PATH="$work/checkpatch/scripts"
-make checkpatch
-```
-
-To check a single Coccinelle rule against one file, use
-`"$OSA_K" run coccicheck --config-dir scripts/policy --project scst --rule FILE scst/src/scst_lib.c`.
-Replace `FILE` with the path to the semantic patch.
 
 ### Scope and builds
 
@@ -132,61 +128,30 @@ For kernel builds set `KDIR` to a prepared build tree with `CONFIG_KUNIT=y`
 or `m`, module build dependencies and the Linux
 `scripts/clang-tools/gen_compile_commands.py` exporter. The default tree is
 `/lib/modules/$(uname -r)/build`. Use a disposable checkout for builds.
-[scripts/analysis.py](analysis.py) runs the component recipes in dependency
-order with all KUnit suites enabled. These commands create build products
-without generating signing keys, installing or loading modules, or executing
-KUnit tests. OSA-K serializes build operations on `.osa-k/build.lock`.
 
-```sh
-export KDIR=/path/to/kernel/build BUILD_JOBS=8
-make compile-commands
-make all-lint
-```
+Userspace builds use `CC` directly. Set `PASS_CC_TO_MAKE=1` to pass `CC`
+to Kbuild too. For [Clang](../README.clang), use a kernel tree prepared
+with Clang and run `export PASS_CC_TO_MAKE=1 CC=clang` before analysis.
+
+[scripts/analysis.py](analysis.py) builds components in dependency order
+with all KUnit suites enabled. It creates build products without generating
+signing keys, installing or loading modules, or running tests. OSA-K
+serializes builds on `.osa-k/build.lock`.
 
 SCST checks the objects visited by Kbuild with `C=2` and compares the
 source inventory with the commands read through `modules.order` and
-`.mod` files. SCST passes each quoted Kbuild command and each userspace
-argument vector unchanged to ProjectOps. OSA-K removes bare chains of
-`env`, `ccache` and `sccache` before publishing direct compiler arguments.
-Launcher options, inline environment assignments and response files fail
-the export. Set variables in the build environment and expand response
-files first.
-
-`make compile-commands` writes
-`compile_commands.json` for editors. To reuse an export across separate
-OSA-K processes, keep the target manifest with the database. Verify the
-pair and the KUnit selection before starting the analyzer.
-
-```sh
-work=$(mktemp -d)
-"$OSA_K" project compile-commands --config-dir scripts/policy --project scst \
-    --output "$work/compile_commands.json" --format json > "$work/export.json" &&
-"$OSA_K" project verify-commands --project scst \
-    --expect-build KUNIT_TEST=y --expect-build KUNIT_LABEL=ALL \
-    --compile-commands "$work/compile_commands.json" --compile-manifest "$work/export.json" &&
-"$OSA_K" run cppcheck --config-dir scripts/policy --project scst \
-    --compile-commands "$work/compile_commands.json" --compile-manifest "$work/export.json" \
-    --require-coverage --audit
-```
-
-## SCST code style
-
-`make scs_lint` checks [SCS.1](../doc/scs.md#scs1-kunit-visibility-annotations)
-in all preprocessor branches. It reads the shared project scope directly
-and runs independently of OSA-K. Use
-`scripts/scs_lint/run_scs_lint.sh path/to/file.c` for explicit inputs.
-The wrapper uses `uv` and Python 3.11+ with Tree-sitter. Reports are saved
-in `.cache/lint/scs_lint.{log,json}`. `make scs-lint-test` runs the style
-rule and CLI fixtures.
+`.mod` files. Sparse and Smatch use Kbuild directly. A full OSA-K run
+shares one compiler export across Cppcheck, CSA and clang-tidy.
+Use `make compile-commands` to write `compile_commands.json` for editors or follow the
+[OSA-K guide](https://github.com/lnocturno/osa-k/blob/main/doc/PROJECT_CLI.md#share-one-export-across-jobs)
+to reuse a verified export across jobs.
 
 ## Analyzer CI
 
-[Static analyzers](../.github/workflows/analyzers.yml) checks out SCST
-and the current GitHub `main` of OSA-K side by side for each native job.
-The job records the resolved OSA-K commit in `evidence/osa-k.commit`.
-The [Dockerfile](ci/analyzers.Dockerfile) defines the dependencies for each
-tool. The workflow mounts the kit read-only at `/opt/osa-k` and runs
-[ci/analyze](ci/analyze) with networking disabled. To reproduce a job,
+The [Static analyzers workflow](../.github/workflows/analyzers.yml) checks
+out SCST and OSA-K `main` side by side for each native job. It records
+the kit commit in `evidence/osa-k.commit` and runs [ci/analyze](ci/analyze)
+offline in the [analyzer image](ci/analyzers.Dockerfile). To reproduce a job,
 use the workflow's build and run commands from the parent of both
 checkouts with the same analyzer name and a fresh evidence directory.
 
@@ -195,36 +160,10 @@ The runner verifies the whole selection, both Git commits and the observed
 exit status before returning it. For Cppcheck, CSA and clang-tidy,
 `osa-k run` exports the database once within the job. The runner verifies
 `KUNIT_TEST=y` and `KUNIT_LABEL=ALL` in the resulting report.
-Sparse and Smatch use Kbuild directly. Exit 1 means active findings
-and 2 means an incomplete check or failed verification.
-Make maps both failures to 2. CI retains the complete
-invocation under `evidence/run` even on failure. Local runs print a directory
-under `.osa-k/reports/`. Start with `reports/<tool>/summary.log` inside it.
-Inspect raw diagnostics, suppressed findings and reported coverage limits
-before changing policy. Standalone macro definition limitations are recorded
-separately from blocking invocation and surrounding-code parse failures.
 
-Set `current` to the saved run directory. For a clang-tidy run, inspect
-the verified summary and then the full diagnostics.
-
-```sh
-"$OSA_K" report verify --run "$current" --format json --examples 3
-"$OSA_K" report findings --run "$current" --analyzer clang-tidy --format json
-```
-
-In `runs.<tool>`, `findings` counts active findings. Compare `coverage`
-with the intended scope. `diagnostics.occurrences` counts native hits
-including suppressed ones and `diagnostics.examples` shows up to three
-active examples per tool with `--examples 3`. Use `timing` and
-`slowest_operations` to locate expensive phases, rules and batches.
-
-Use the saved run to review the effective warning options and skipped
-Coccinelle rules. For clang-tidy, an explicit `-Wsign-compare` or
-`-Werror=sign-compare` after `-Wno-sign-compare` cancels that exception.
-The Coccinelle audit lists skipped rules and their reasons. The baseline
-comparison shows which entries were added or removed.
-
-```sh
-"$OSA_K" policy audit clang-tidy --run "$current" --format json
-"$OSA_K" policy audit coccicheck --run "$current" --baseline "$previous" --format json
-```
+Open `reports/<tool>/summary.log` under `evidence/run/` in CI or the
+local run directory printed by OSA-K under `.osa-k/reports/`. Review
+[diagnostics](https://github.com/lnocturno/osa-k/blob/main/doc/REPORTS.md),
+[coverage](https://github.com/lnocturno/osa-k/blob/main/doc/COVERAGE.md)
+and [exceptions](https://github.com/lnocturno/osa-k/blob/main/doc/AUDIT.md)
+before changing policy.

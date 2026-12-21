@@ -9,8 +9,9 @@ rules below describe SCST-specific additions and exceptions.
 - Preserve the naming and diagnostic conventions of the component being
   changed, including its existing `TRACE_*` and `PRINT_*` macros. The shared
   definitions are in `scst/include/scst_debug.h`.
-- Use `make checkpatch`. Its global exceptions are recorded with reasons in
-  `scripts/policy/checkpatch/config.json`; local exceptions belong beside the source.
+- Run [Checkpatch through OSA-K](#analyzer-tooling). SCST records global
+  exceptions and their reasons in `scripts/policy/checkpatch/config.json`.
+  Local exceptions belong beside the source.
   A disabled diagnostic is not a general style exemption.
 
 ## Commit messages
@@ -81,7 +82,7 @@ for the patch. No Git hooks are installed.
 | --- | --- |
 | Any change | `git diff --check <base>`. |
 | Prepared commits | Conform as described below; review prefixes against the registry above. |
-| C sources or headers | `make checkpatch`; this checks the complete maintained source scope. |
+| C sources or headers | Run [Checkpatch](#analyzer-tooling) on the complete maintained source scope. |
 | Shell scripts or sourced shell files | Syntax checks and ShellCheck as described below. |
 | Python files | `python3 -m py_compile <changed-files>`. |
 | Go files | `gofmt -l <changed-files>` must produce no output; follow component guidance. |
@@ -122,16 +123,20 @@ git show -s --format=%B <commit> > <message-file>
 conform enforce --commit-msg-file <message-file>
 ```
 
-Checkpatch requires a kernel `scripts/` directory containing `checkpatch.pl`
-and its companion data files. Set `KDIR` to select a kernel build tree or
-`CHECKPATCH_PATH` to use another prepared scripts directory. Record
-the kernel/tool version with the result when it affects diagnostics.
-
 ### Analyzer tooling
 
-Set up a [local OSA-K checkout](scripts/README.md#local-analysis) before
-running Checkpatch or the other native analyzers. Run `make lint-test`
-for the project contract and `make analyzer-tests` for native model tests.
+Set up a [local OSA-K checkout](scripts/README.md#local-analysis) and point
+`CHECKPATCH_PATH` at the Linux `scripts/` directory containing `checkpatch.pl`
+and its companion data files. From the SCST root, run
+
+```sh
+"$OSA_K" run checkpatch --config-dir scripts/policy --project scst --require-coverage --audit
+```
+
+Record the kernel and tool versions when they affect diagnostics.
+Use [`make lint`](scripts/README.md#scst-linters) for SCST's own linters.
+Run `make lint-test` for the project contract and `make analyzer-tests`
+for native model tests.
 
 ## Builds and tests
 
@@ -153,7 +158,7 @@ kernel build tree with KUnit enabled. See [local analysis](scripts/README.md#loc
 
 `scripts/kernel/run-regression-tests` checks kernel compatibility through
 compilation. It downloads or prepares kernel trees and is
-separate from the analyzer targets above. The nightly support matrix is
+separate from static analysis. The nightly support matrix is
 `ABT_KERNELS` in `nightly/conf/nightly.conf`; CI exercises a subset in
 `.github/workflows/run_regression_tests.yaml`.
 
