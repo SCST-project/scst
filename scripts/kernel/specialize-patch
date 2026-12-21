@@ -42,564 +42,280 @@ function version_code(kver, array) {
 }
 
 
-# Evaluate a preprocessor statement via repeated substitutions.
-# Mathematicians call this algorithm 'term rewriting'.
-# Note: the order in which the substitutions appear below is important --
-# it is the same order as the order of operators in C.
-
-function evaluate(stmnt, pattern, arg, op, result) {
-
-  if (debug)
-    printf "/* debug specialize-patch: (a) %s */\n", stmnt
-
-  # Remove C-style comments.
-  gsub("[[:blank:]]*\\/\\*[^*]*\\*\\/[[:blank:]]*", "", stmnt)
-
-  # Remove the spaces before the #-sign.
-  gsub("^\\+[[:blank:]]*#[[:blank:]]*", "+#", stmnt)
-
-  if (match(stmnt, "^\\+#ifdef (.*)$", arg))
-  {
-    stmnt = "+#if defined(" arg[1] ")"
-  }
-
-  if (match(stmnt, "^\\+#ifndef (.*)$", arg))
-  {
-    stmnt = "+#if !defined(" arg[1] ")"
-  }
-
-  # See also commit c9c9762d4d44 ("block: return the correct bvec when checking
-  # for gaps"; v5.14-rc1).
-  gsub("defined\\(bio_multiple_segments\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))", stmnt)
-
-  gsub("defined\\(REGISTER_MAD_AGENT_HAS_FLAGS_ARG\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256)", stmnt)
-
-  gsub("SOCK_RECVMSG_HAS_FOUR_ARGS",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0) \\&\\& " \
-       "!defined(UEK_KABI_RENAME))", stmnt)
-
-  gsub("defined\\(USE_PRE_440_WR_STRUCTURE\\)",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0) \\&\\& " \
-       "RHEL_RELEASE_CODE -0 < 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(IB_CREATE_CQ_HAS_INIT_ATTR\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(CREATE_SEND_MAD_HAS_AH_ARG\\)", "0", stmnt)
-
-  gsub("defined\\(CREATE_SEND_MAD_HAS_BASE_ARG\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(IB_CM_LISTEN_TAKES_FOURTH_ARG\\)",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0) \\&\\& " \
-       "RHEL_RELEASE_CODE -0 < 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(IB_CM_LISTEN_TAKES_THIRD_ARG\\)",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) \\&\\& "	\
-       "!(RHEL_MAJOR -0 == 8 \\&\\& RHEL_MINOR -0 >= 9 || "	\
-       "RHEL_MAJOR -0 == 9 \\&\\& RHEL_MINOR -0 >= 3))", stmnt)
-
-  gsub("IB_CLIENT_ADD_ONE_RETURNS_INT",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 8 * 256 + 4)", stmnt)
-
-  gsub("defined\\(IB_CLIENT_REMOVE_TAKES_TWO_ARGS\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(IB_QUERY_GID_HAS_ATTR_ARG\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("RDMA_CREATE_ID_TAKES_NET_ARG",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(HAVE_DEV_ATTR_MAX_RECV_SGE\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 7)", stmnt)
-
-  gsub("HAVE_DEV_ATTR_MAX_SEND_SGE",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 7)", stmnt)
-
-  gsub("HAVE_RDMA_DESTROY_AH_WITH_FLAGS",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 21, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 8 * 256 + 1)", stmnt)
-
-  gsub("HAVE_RDMA_DESTROY_AH",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("HAVE_RDMA_QUERY_GID",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 8 * 256 + 1)", stmnt)
-
-  gsub("HAVE_SRP_DATA_DESC_IMM",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 21, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 8 * 256 + 1)", stmnt)
-
-  gsub("HAVE_STRUCT_SRP_LOGIN_REQ_RDMA",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 16, 0))", stmnt)
-
-  gsub("defined\\(HAVE_IB_QUERY_DEVICE\\)",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(4, 5, 0) \\&\\& " \
-       "RHEL_RELEASE_CODE -0 < 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(MAD_HANDLER_TAKES_SEND_BUF\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(HAVE_IB_SET_CPI_RESP_TIME\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(IB_PD_HAS_LOCAL_DMA_LKEY\\)",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 7 * 256 + 5)", stmnt)
-
-  gsub("defined\\(HAVE_IB_DMA_MAP_OPS\\)", "1", stmnt)
-
-  gsub("HAVE_IB_SG_DMA_LEN",
-       "(LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0) \\&\\& " \
-       "RHEL_RELEASE_CODE -0 < 8 * 256 + 2)", stmnt)
-
-  gsub("RDMA_REJECT_HAS_FOUR_ARGS",
-       "(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0) || " \
-       "RHEL_RELEASE_CODE -0 >= 8 * 256 + 4)", stmnt)
-
-  gsub("defined(ENABLE_NPIV)", 0, stmnt)
-
-  gsub("defined(FC_VPORT_CREATE_DEFINED)", 0, stmnt)
-
-  gsub("LINUX_VERSION_CODE", LINUX_VERSION_CODE, stmnt)
-
-  pattern="KERNEL_VERSION\\([[:blank:]]*([0-9]+)[[:blank:]]*,[[:blank:]]*([0-9]+)[[:blank:]]*,[[:blank:]]*([0-9]+)[[:blank:]]*\\)"
-  while (match(stmnt, pattern, op) != 0)
-  {
-    sub(pattern, version_number(op[1], op[2], op[3]), stmnt)
-  }
-
-  gsub("defined\\(INSIDE_KERNEL_TREE\\)", "1", stmnt)
-
-  gsub("defined\\(CONFIG_SUSE_KERNEL\\)", "0", stmnt)
-
-  gsub("defined\\(CONFIG_SCST_STRICT_SERIALIZING\\)", "0", stmnt)
-
-  # Undefined vendor version macros evaluate to zero in #if expressions.
-  # Keep an operand so that subtraction works with both "-0" and "- 0".
-  if (RHEL_MAJOR == "")
-  {
-    gsub("defined\\(RHEL_MAJOR\\)", "0", stmnt)
-    gsub("RHEL_MAJOR", "0", stmnt)
-  }
-  else
-  {
-    gsub("defined\\(RHEL_MAJOR\\)", "1", stmnt)
-    gsub("RHEL_MAJOR", RHEL_MAJOR, stmnt)
-  }
-
-  if (RHEL_MINOR == "")
-  {
-    gsub("defined\\(RHEL_MINOR\\)", "0", stmnt)
-    gsub("RHEL_MINOR", "0", stmnt)
-  }
-  else
-  {
-    gsub("defined\\(RHEL_MINOR\\)", "1", stmnt)
-    gsub("RHEL_MINOR", RHEL_MINOR, stmnt)
-  }
-
-  gsub("defined\\(RHEL_RELEASE_VERSION\\)", "1", stmnt)
-  if (RHEL_MAJOR == "" || RHEL_MINOR == "")
-  {
-    gsub("defined\\(RHEL_RELEASE_CODE\\)", "0", stmnt)
-    gsub("RHEL_RELEASE_CODE", "0", stmnt)
-    gsub("RHEL_RELEASE_VERSION\\([^,)]*,[ 	]*[^,)]*\\)", "0", stmnt)
-  }
-  else
-  {
-    gsub("defined\\(RHEL_RELEASE_CODE\\)", "1", stmnt)
-    gsub("RHEL_RELEASE_CODE", RHEL_MAJOR * 256 + RHEL_MINOR, stmnt)
-    stmnt = gensub("RHEL_RELEASE_VERSION\\(([^,)]*),[ 	]*([^,)]*)\\)",
-                   "(\\1) * 256 + (\\2)", "g", stmnt)
-  }
-
-  if (MOFED_MAJOR == "") {
-    gsub("defined\\(MOFED_MAJOR\\)", "0", stmnt)
-    gsub("MOFED_MAJOR", "0", stmnt)
-  } else {
-    gsub("defined\\(MOFED_MAJOR\\)", "1", stmnt)
-    gsub("MOFED_MAJOR", MOFED_MAJOR, stmnt)
-  }
-
-  if (MOFED_MINOR == "") {
-    gsub("defined\\(MOFED_MINOR\\)", "0", stmnt)
-    gsub("MOFED_MINOR", "0", stmnt)
-  } else {
-    gsub("defined\\(MOFED_MINOR\\)", "1", stmnt)
-    gsub("MOFED_MINOR", MOFED_MINOR, stmnt)
-  }
-
-  gsub("defined\\(_COMPAT_LINUX_MM_H\\)", "0", stmnt)
-  gsub("defined\\(UEK_KABI_RENAME\\)", UEK_KABI_RENAME ? "1" : "0", stmnt)
-
+# Record the target's preprocessor facts once. An absent vendor version has
+# value zero in an expression, but defined(VERSION) must still be false.
+function target_macros(    k, r) {
+  k = LINUX_VERSION_CODE
+  r = RHEL_MAJOR != "" && RHEL_MINOR != "" ? RHEL_MAJOR * 256 + RHEL_MINOR : 0
+  value["LINUX_VERSION_CODE"] = k
+  value["RHEL_MAJOR"] = RHEL_MAJOR + 0
+  value["RHEL_MINOR"] = RHEL_MINOR + 0
+  value["RHEL_RELEASE_CODE"] = r
+  value["MOFED_MAJOR"] = MOFED_MAJOR + 0
+  value["MOFED_MINOR"] = MOFED_MINOR + 0
+  present["RHEL_MAJOR"] = RHEL_MAJOR != ""
+  present["RHEL_MINOR"] = RHEL_MINOR != ""
+  present["RHEL_RELEASE_CODE"] = RHEL_MAJOR != "" && RHEL_MINOR != ""
+  present["MOFED_MAJOR"] = MOFED_MAJOR != ""
+  present["MOFED_MINOR"] = MOFED_MINOR != ""
+  present["UEK_KABI_RENAME"] = !!UEK_KABI_RENAME
+  present["INSIDE_KERNEL_TREE"] = 1
+  present["CONFIG_SCST_STRICT_SERIALIZING"] = 0
+  present["CONFIG_SUSE_KERNEL"] = 0
+  present["_COMPAT_LINUX_MM_H"] = 0
   if (SCST_IO_CONTEXT != "")
-  {
-    gsub("defined[[:blank:]]+SCST_IO_CONTEXT", SCST_IO_CONTEXT, stmnt)
-    gsub("defined[[:blank:]]*\\([[:blank:]]*SCST_IO_CONTEXT[[:blank:]]*\\)", SCST_IO_CONTEXT, stmnt)
-  }
-
+    present["SCST_IO_CONTEXT"] = !!SCST_IO_CONTEXT
   if (generating_upstream_patch_defined)
-  {
-    gsub("defined[[:blank:]]+GENERATING_UPSTREAM_PATCH", 1, stmnt)
-    gsub("defined[[:blank:]]*\\([[:blank:]]*GENERATING_UPSTREAM_PATCH[[:blank:]]*\\)", 1, stmnt)
-  }
-
+    present["GENERATING_UPSTREAM_PATCH"] = 1
   if (config_tcp_zero_copy_transfer_completion_notification_undefined)
-  {
-    gsub("defined[[:blank:]]+CONFIG_TCP_ZERO_COPY_TRANSFER_COMPLETION_NOTIFICATION", 0, stmnt)
-    gsub("defined[[:blank:]]*\\([[:blank:]]*CONFIG_TCP_ZERO_COPY_TRANSFER_COMPLETION_NOTIFICATION[[:blank:]]*\\)", 0, stmnt)
-  }
+    present["CONFIG_TCP_ZERO_COPY_TRANSFER_COMPLETION_NOTIFICATION"] = 0
 
-  if (debug)
-    printf "/* debug specialize-patch: (b) %s */\n", stmnt
+  value["SOCK_RECVMSG_HAS_FOUR_ARGS"] = k < version_number(4, 7, 0) && !UEK_KABI_RENAME
 
-  do
-  {
-    last_stmnt = stmnt
-
-    pattern = "![[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, op[1] == 0, stmnt)
-    }
-
-    pattern = "![[:blank:]]*\\([[:blank:]]*(-*[0-9]+)[[:blank:]]*\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, op[1] == 0, stmnt)
-    }
-
-    pattern = "\\([[:blank:]]*(-*[0-9]+)[[:blank:]]*\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, op[1], stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*(\\*|/)[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      result="error"
-      if      (op[2] == "*") result = op[1] * op[3]
-      else if (op[2] == "/" && op[3] != 0) result = op[1] / op[3]
-      sub(pattern, result, stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*(\\+|-)[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      result="error"
-      if      (op[2] == "+") result = op[1] + op[3]
-      else if (op[2] == "-") result = op[1] - op[3]
-      sub(pattern, result, stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*(<<|>>)[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      result="error"
-      if      (op[2] == "<<") result = int(op[1] * (2**op[3]))
-      else if (op[2] == ">>") result = int(op[1] / (2**op[3]))
-      sub(pattern, result, stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*(<|<=|>|>=|==|!=)[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      result="error"
-      if      (op[2] == "<" ) result = op[1] <  op[3]
-      else if (op[2] == "<=") result = op[1] <= op[3]
-      else if (op[2] == ">" ) result = op[1] >  op[3]
-      else if (op[2] == ">=") result = op[1] >= op[3]
-      else if (op[2] == "==") result = op[1] == op[3]
-      else if (op[2] == "!=") result = op[1] != op[3]
-      sub(pattern, result, stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*&&[[:blank:]]*\\([[:blank:]]*(-*[0-9]+)[[:blank:]]*\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, (op[1] != 0) && (op[2] != 0), stmnt)
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*&&[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, (op[1] != 0) && (op[2] != 0), stmnt)
-    }
-
-    pattern="0[[:blank:]]*&&[[:blank:]]*defined\\([A-Za-z0-9_]*\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, 0, stmnt)
-    }
-
-    pattern="^\\+#(if|elif)[[:blank:]]*([01])[[:blank:]]*&&[[:blank:]]*(!*[[:blank:]]*defined[[:blank:]]*\\([[:blank:]]*[A-Za-z0-9_]*[[:blank:]]*\\))$"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      stmnt = "+#" op[1] " " (op[2] != 0 ? op[3] : op[2])
-    }
-
-    pattern="^\\+#(if|elif)[[:blank:]]*(!*[[:blank:]]*defined[[:blank:]]*\\([[:blank:]]*[A-Za-z0-9_]*[[:blank:]]*\\))&&[[:blank:]]*([01])[[:blank:]]*$"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      stmnt = "+#" op[1] " " (op[3] != 0 ? op[2] : op[3])
-    }
-
-    pattern="^\\+#(if|elif)[[:blank:]]*(!*[[:blank:]]*[A-Za-z0-9_]*)[[:blank:]]*&&[[:blank:]]*([01])[[:blank:]]*$"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      stmnt = "+#" op[1] " " (op[3] != 0 ? op[2] : op[3])
-    }
-
-    pattern="(-*[0-9]+)[[:blank:]]*\\|\\|[[:blank:]]*(-*[0-9]+)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, (op[1] != 0) || (op[2] != 0), stmnt)
-    }
-
-    pattern="^\\+#(if|elif)[[:blank:]]*([01])[[:blank:]]*\\|\\|[[:blank:]]*(!*[[:blank:]]*defined[[:blank:]]*\\([[:blank:]]*[A-Za-z0-9_]*[[:blank:]]*\\))$"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      stmnt = "+#" op[1] " " (op[2] == 0 ? op[3] : op[2])
-    }
-
-    pattern="\\(([01])[[:blank:]]*\\|\\|[[:blank:]]*(!*[[:blank:]]*defined[[:blank:]]*\\([[:blank:]]*[A-Za-z0-9_]*[[:blank:]]*\\))\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, op[1] == 0 ? op[2] : op[1], stmnt)
-    }
-
-    pattern="\\([[:blank:]]*(-*[0-9]+)[[:blank:]]*\\)"
-    while (match(stmnt, pattern, op) != 0)
-    {
-      sub(pattern, op[1], stmnt)
-    }
-
-    if (debug)
-      printf "/* debug specialize-patch: (c) %s -> %s */\n", last_stmnt, stmnt
-
-  } while (stmnt != last_stmnt)
-
-  return stmnt
+  # RDMA conftests used by the out-of-tree drivers.
+  present["REGISTER_MAD_AGENT_HAS_FLAGS_ARG"] = k >= version_number(3, 17, 0) || r >= 7 * 256
+  present["USE_PRE_440_WR_STRUCTURE"] = k < version_number(4, 4, 0) && r < 7 * 256 + 5
+  present["IB_CREATE_CQ_HAS_INIT_ATTR"] = k >= version_number(4, 2, 0) || r >= 7 * 256 + 5
+  present["CREATE_SEND_MAD_HAS_AH_ARG"] = 0
+  present["CREATE_SEND_MAD_HAS_BASE_ARG"] = k >= version_number(4, 2, 0) || r >= 7 * 256 + 5
+  present["IB_CM_LISTEN_TAKES_FOURTH_ARG"] = k < version_number(4, 3, 0) && r < 7 * 256 + 5
+  present["IB_CM_LISTEN_TAKES_THIRD_ARG"] = k < version_number(6, 1, 0) && \
+    !(RHEL_MAJOR == 8 && RHEL_MINOR >= 9 || RHEL_MAJOR == 9 && RHEL_MINOR >= 3)
+  value["IB_CLIENT_ADD_ONE_RETURNS_INT"] = k >= version_number(5, 8, 0) || r >= 8 * 256 + 4
+  present["IB_CLIENT_REMOVE_TAKES_TWO_ARGS"] = k >= version_number(4, 3, 0) || r >= 7 * 256 + 5
+  present["IB_QUERY_GID_HAS_ATTR_ARG"] = k >= version_number(4, 4, 0) || r >= 7 * 256 + 5
+  value["RDMA_CREATE_ID_TAKES_NET_ARG"] = k >= version_number(4, 4, 0) || r >= 7 * 256 + 5
+  present["HAVE_DEV_ATTR_MAX_RECV_SGE"] = k >= version_number(4, 19, 0) || r >= 7 * 256 + 7
+  value["HAVE_DEV_ATTR_MAX_SEND_SGE"] = k >= version_number(4, 19, 0) || r >= 7 * 256 + 7
+  value["HAVE_RDMA_DESTROY_AH_WITH_FLAGS"] = k >= version_number(5, 0, 0) || r >= 8 * 256 + 1
+  value["HAVE_RDMA_DESTROY_AH"] = k >= version_number(4, 12, 0) || r >= 7 * 256 + 5
+  value["HAVE_RDMA_QUERY_GID"] = k >= version_number(4, 19, 0) || r >= 8 * 256 + 1
+  value["HAVE_SRP_DATA_DESC_IMM"] = k >= version_number(5, 0, 0) || r >= 8 * 256 + 1
+  value["HAVE_STRUCT_SRP_LOGIN_REQ_RDMA"] = k >= version_number(4, 16, 0)
+  present["HAVE_IB_QUERY_DEVICE"] = k < version_number(4, 5, 0) && r < 7 * 256 + 5
+  present["MAD_HANDLER_TAKES_SEND_BUF"] = k >= version_number(4, 5, 0) || r >= 7 * 256 + 5
+  present["HAVE_IB_SET_CPI_RESP_TIME"] = k >= version_number(4, 7, 0) || r >= 7 * 256 + 5
+  present["IB_PD_HAS_LOCAL_DMA_LKEY"] = k >= version_number(4, 9, 0) || r >= 7 * 256 + 5
+  present["HAVE_IB_DMA_MAP_OPS"] = 1
+  value["HAVE_IB_SG_DMA_LEN"] = k < version_number(5, 1, 0) && r < 8 * 256 + 2
+  value["RDMA_REJECT_HAS_FOUR_ARGS"] = k >= version_number(5, 8, 0) || r >= 8 * 256 + 4
 }
 
-
-# Evaluate !stmnt
-function invert(stmnt) {
-  return evaluate(gensub("^\\+#if (.*)$", "+#if !(\\1)", "g", stmnt))
+# Parse only the integer expressions used by the kernel version checks.
+# Return a number for known values and a string for predicates that must
+# still be evaluated by the C preprocessor. Never fold part of an operand
+# such as the "0 < 147" in "UTS_UBUNTU_RELEASE_ABI - 0 < 147".
+function advance(    text) {
+  text = substr(expression, cursor)
+  match(text, /^[ \t]*/)
+  cursor += RLENGTH
+  text = substr(text, RLENGTH + 1)
+  if (match(text, /^([_a-zA-Z][_a-zA-Z0-9]*|[0-9]+|&&|\|\||==|!=|<=|>=|<<|>>|.)/))
+    token = substr(text, 1, RLENGTH)
+  else
+    token = ""
+  cursor += length(token)
 }
 
-
-# Handle #if or #elif
-
-function handle_if(evaluated)
-{
-  # Only act on preprocessor conditional expressions with regard to the Linux
-  # kernel version, and do not interpret other expressions.
-  if ($0 ~ "LINUX_VERSION_CODE"						\
-      || $0 ~ "CONFIG_SCST_STRICT_SERIALIZING"				\
-      || $0 ~ "CREATE_SEND_MAD_HAS_AH_ARG"				\
-      || $0 ~ "CREATE_SEND_MAD_HAS_BASE_ARG"				\
-      || $0 ~ "ENABLE_NPIV"						\
-      || $0 ~ "FC_VPORT_CREATE_DEFINED"					\
-      || $0 ~ "HAVE_DEV_ATTR_MAX_RECV_SGE"				\
-      || $0 ~ "HAVE_DEV_ATTR_MAX_SEND_SGE"				\
-      || $0 ~ "HAVE_IB_DMA_MAP_OPS"					\
-      || $0 ~ "HAVE_IB_QUERY_DEVICE"					\
-      || $0 ~ "HAVE_IB_SET_CPI_RESP_TIME"				\
-      || $0 ~ "HAVE_IB_SG_DMA_LEN"					\
-      || $0 ~ "HAVE_RDMA_DESTROY_AH"					\
-      || $0 ~ "HAVE_RDMA_DESTROY_AH_WITH_FLAGS"				\
-      || $0 ~ "HAVE_RDMA_QUERY_GID"					\
-      || $0 ~ "HAVE_SRP_DATA_DESC_IMM"					\
-      || $0 ~ "HAVE_STRUCT_SRP_LOGIN_REQ_RDMA"				\
-      || $0 ~ "IB_CLIENT_ADD_ONE_RETURNS_INT"                           \
-      || $0 ~ "IB_CLIENT_REMOVE_TAKES_TWO_ARGS"				\
-      || $0 ~ "IB_CM_LISTEN_TAKES_FOURTH_ARG"				\
-      || $0 ~ "IB_CM_LISTEN_TAKES_THIRD_ARG"				\
-      || $0 ~ "IB_CREATE_CQ_HAS_INIT_ATTR"				\
-      || $0 ~ "IB_PD_HAS_LOCAL_DMA_LKEY"				\
-      || $0 ~ "IB_QUERY_GID_HAS_ATTR_ARG"				\
-      || $0 ~ "INSIDE_KERNEL_TREE"					\
-      || $0 ~ "MAD_HANDLER_TAKES_SEND_BUF"				\
-      || $0 ~ "MOFED_MAJOR"						\
-      || $0 ~ "MOFED_MINOR"						\
-      || $0 ~ "RDMA_CREATE_ID_TAKES_NET_ARG"				\
-      || $0 ~ "RDMA_REJECT_HAS_FOUR_ARGS"                               \
-      || $0 ~ "REGISTER_MAD_AGENT_HAS_FLAGS_ARG"			\
-      || $0 ~ "RHEL_MAJOR"						\
-      || $0 ~ "RHEL_MINOR"						\
-      || $0 ~ "RHEL_RELEASE_CODE"					\
-      || $0 ~ "SOCK_RECVMSG_HAS_FOUR_ARGS"				\
-      || $0 ~ "UEK_KABI_RENAME"						\
-      || $0 ~ "USE_PRE_440_WR_STRUCTURE"				\
-      || $0 ~ "_COMPAT_LINUX_MM_H"					\
-      || $0 ~ "bio_multiple_segments"                                   \
-      || generating_upstream_patch_defined				\
-         && $0 ~ "GENERATING_UPSTREAM_PATCH"				\
-      || $0 ~ "CONFIG_TCP_ZERO_COPY_TRANSFER_COMPLETION_NOTIFICATION"	\
-      || ($0 ~ "SCST_IO_CONTEXT" && SCST_IO_CONTEXT != ""))
-  {
-  }
+function consume(expected) {
+  if (token != expected)
+    invalid = 1
   else
-  {
-    evaluated = "+#if undecided"
-  }
-
-  if (debug)
-    printf "/* debug specialize-patch: (d) %s -> %s */\n", $0, evaluated
-
-  if (evaluated ~ "^\\+#if")
-  {
-    if_stmnt[if_nesting_level] = evaluated
-    any_section_output[if_nesting_level] = 0
-    decision[if_nesting_level] = evaluated
-    inv_decision[if_nesting_level] = evaluate(sprintf("+#if !%s", substr(evaluated, 6)))
-    if (debug)
-      printf "/* debug specialize-patch: (f) %s / %s */\n", \
-        decision[if_nesting_level], inv_decision[if_nesting_level]
-  }
-  else
-  {
-    sub("^\\+#elif ",
-        sprintf("+#if %s \\&\\& ", substr(inv_decision[if_nesting_level], 6)),
-        evaluated)
-    if (debug)
-      printf "/* debug specialize-patch: (e) %s */\n", evaluated
-    evaluated = evaluate(evaluated)
-    sub("^\\+#if", "+#elif", evaluated);
-    decision[if_nesting_level] = evaluated
-    inv_decision[if_nesting_level] \
-      = evaluate(sprintf("+#if %s && !%s", \
-                         substr(inv_decision[if_nesting_level], 6), \
-                         substr(evaluated, 8)))
-    if (debug)
-      printf "/* debug specialize-patch: (f) %s / %s */\n", \
-        decision[if_nesting_level], inv_decision[if_nesting_level]
-  }
-  return evaluated
+    advance()
 }
 
-
-# Decide whether or not to print the preprocessor statement $0.
-
-function process_preprocessor_statement(evaluated, condition) {
-  evaluated = evaluate($0)
-  condition = 1
-  ei = evaluated_if_stmnt[if_nesting_level];
-  if (evaluated ~ "^\\+#if")
-  {
-    if_nesting_level++
-    evaluated_if_stmnt[if_nesting_level] = evaluated
-    evaluated = handle_if(evaluated)
+function primary(    name, parens, arg, result, a, b, c) {
+  name = token
+  advance()
+  if (name == "(") {
+    result = parse(1)
+    consume(")")
+    return result
   }
-  else if (evaluated ~ "^\\+#elif")
-  {
-    if (if_discarded[if_nesting_level]) {
-      sub("^\\+[[:blank:]]*#[[:blank:]]*elif", "+#if", input_line[0])
-      if (debug)
-        printf "/* debug specialize-patch: (g0) -> %s */\n", evaluated
-    }
-    evaluated = handle_if(evaluated)
+  if (name == "!" || name == "-" || name == "+") {
+    arg = primary()
+    if (typeof(arg) != "number")
+      return arg ~ /^defined\([_a-zA-Z0-9]+\)$/ ? name arg : name "(" arg ")"
+    return name == "!" ? !arg : (name == "-" ? -arg : arg)
   }
-  else if (evaluated ~ "^\\+#else")
-  {
-    decision[if_nesting_level] = inv_decision[if_nesting_level]
+  if (name == "defined") {
+    parens = token == "("
+    if (parens)
+      advance()
+    arg = token
+    if (arg !~ /^[_a-zA-Z]/)
+      invalid = 1
+    advance()
+    if (parens)
+      consume(")")
+    if (!(arg in present))
+      return "defined(" arg ")"
+    specialized = 1
+    return present[arg]
   }
-  else if (evaluated ~ "^\\+#endif")
-  {
-    if_nesting_level--
-  }
-  else
-  {
-    condition = 0
-  }
-  if (condition)
-  {
-    output = 1
-    if (debug)
-      printf "/* debug specialize-patch: (g1a) if_nesting_level = %d */\n", \
-          if_nesting_level
-    for (i = if_nesting_level; i >= 0; i--) {
-      if (debug)
-        printf "/* debug specialize-patch: (g1b) %s: decision[%d] = %s */\n", \
-          evaluated, i, decision[i]
-      output = output && decision[i] !~ "^\\+#(if|elif) 0($| &&)"
-    }
-    if (output)
-      any_section_output[if_nesting_level] = 1
-    if (debug)
-      printf "/* debug specialize-patch: (g2) %s: output = %d */\n", \
-        evaluated, output
-  }
-  if (output && (!condition || \
-                 decision[if_nesting_level + (evaluated ~ "^\\+#endif$")] \
-                 !~ "^\\+#(el|)if [01]"))
-  {
-    if (evaluated == "+#if undecided"                           \
-        || (evaluated !~ "^\\+#if"                                \
-            && evaluated !~ "^\\+#elif"                           \
-            && evaluated !~ "^\\+#endif"))
-    {
-      for (i = 0; i < input_line_count; i++)
-        line[lines++] = input_line[i]
+  if (name == "KERNEL_VERSION" || name == "RHEL_RELEASE_VERSION") {
+    consume("(")
+    a = primary()
+    consume(",")
+    b = primary()
+    if (name == "KERNEL_VERSION") {
+      consume(",")
+      c = primary()
     } else {
-      # If the statement being processed is an #else or #endif that is not a
-      # header file include guard and if that statement has a trailing comment,
-      # replace that comment by the partially evaluated matching #if expression.
-      if (evaluated ~ "^\\+#else" || evaluated ~ "^\\+#endif") {
-        if ($0 ~ "\\*/") {
-          if ($0 ~ "_H_* \\*/$") {
-            evaluated = $0
-          } else {
-            if (ei ~ "^\\+#if ")
-              ei = substr(ei, 6)
-            else if (ei ~ "^\\+#ifdef")
-              ei = substr(ei, 9)
-            match($0, "([^/ ]*)[[:blank:]]*/\\*[^*]*\\*/[[:blank:]]*", arg)
-            evaluated = sprintf("%s /* %s */", arg[1], ei);
-            if (match(evaluated, "([^/ ]*) */\\* defined\\(([^()]*)\\) \\*/",
-                      arg))
-            {
-              evaluated = sprintf("%s /* %s */", arg[1], arg[2])
-            }
-          }
-        } else {
-          evaluated = $0
-        }
-        if (debug)
-          printf "/* debug specialize-patch: (h) %s */\n", evaluated
-      }
-      line[lines++] = evaluated
-      lines_less_added += input_line_count - 1
+      c = 0
     }
+    consume(")")
+    if (typeof(a) != "number" || typeof(b) != "number" || typeof(c) != "number")
+      invalid = 1
+    return name == "KERNEL_VERSION" ? version_number(a, b, c) : a * 256 + b
   }
-  else
-  {
+  if (name in value) {
+    specialized = 1
+    return value[name]
+  }
+  if (name ~ /^(0|[1-9][0-9]*)$/)
+    return name + 0
+  if (name !~ /^[_a-zA-Z]/)
+    invalid = 1
+  return name
+}
+
+function binary(left, op, right, original,    lnum, rnum) {
+  lnum = typeof(left) == "number"
+  rnum = typeof(right) == "number"
+  if (op == "&&" || op == "||") {
+    if (lnum && rnum)
+      return op == "&&" ? (left && right) : (left || right)
+    if (op == "&&" && (lnum && !left || rnum && !right))
+      return 0
+    if (op == "||" && (lnum && left || rnum && right))
+      return 1
+    if (lnum || rnum)
+      return lnum ? right : left
+    if (op == "&&") {
+      if (left ~ /\|\|/) left = "(" left ")"
+      if (right ~ /\|\|/) right = "(" right ")"
+    }
+    return left " " op " " right
+  }
+  if (!lnum || !rnum)
+    return original
+  if (op == "==") return left == right
+  if (op == "!=") return left != right
+  if (op == "<")  return left < right
+  if (op == "<=") return left <= right
+  if (op == ">")  return left > right
+  if (op == ">=") return left >= right
+  if (op == "+")  return left + right
+  if (op == "-")  return left - right
+  if (op == "*")  return left * right
+  if (op == "/" && right) return int(left / right)
+  if (left >= 0 && right >= 0 && right < 32) {
+    if (op == "<<") return left * 2^right
+    if (op == ">>") return int(left / 2^right)
+  }
+  invalid = 1
+}
+
+# Precedence climbing. All binary operators in this subset associate left.
+function parse(minimum,    start, left, op, right, text) {
+  start = cursor - length(token)
+  left = primary()
+  while (!invalid && token in precedence && precedence[token] >= minimum) {
+    op = token
+    advance()
+    right = parse(precedence[op] + 1)
+    text = substr(expression, start, cursor - length(token) - start)
+    sub(/[ \t]+$/, "", text)
+    left = binary(left, op, right, text)
+  }
+  return left
+}
+
+function evaluate(directive, text,    result) {
+  if (directive == "ifdef" || directive == "ifndef")
+    text = (directive == "ifndef" ? "!" : "") "defined(" text ")"
+  expression = text
+  cursor = 1
+  invalid = specialized = 0
+  advance()
+  result = parse(1)
+  if (invalid || token != "")
+    specialized = 0
+  if (debug)
+    print text " -> " (specialized ? result : "unchanged") > "/dev/stderr"
+  return specialized ? result : text
+}
+
+# Track whether an enclosing branch is active, whether a previous branch
+# is unconditionally taken and whether an unresolved #if was emitted.
+# A true #elif after an unresolved branch becomes #else.
+function select_branch(directive, text,    level, result) {
+  if (directive ~ /^if/) {
+    level = ++if_nesting_level
+    parent[level] = output
+    taken[level] = emitted[level] = 0
+  } else {
+    level = if_nesting_level
+  }
+
+  # The matching #if may be outside the current diff hunk.
+  if (level < 0)
+    return
+  if (directive == "endif") {
+    discard = !emitted[level]
+    output = parent[level]
+    if_nesting_level--
+    return
+  }
+  if (!parent[level] || taken[level]) {
     discard = 1
+    output = 0
+    return
+  }
+
+  result = directive == "else" ? 1 : evaluate(directive, text)
+  if (typeof(result) == "number") {
+    taken[level] = output = !!result
+    discard = !output || !emitted[level]
+    if (!discard && directive != "else")
+      return "+#else"
+    return
+  }
+
+  output = 1
+  if (directive == "elif" && !emitted[level]) {
+    directive = "if"
+    sub(/^\+[ \t]*#[ \t]*elif/, "+#if", input_line[0])
+  }
+  emitted[level] = 1
+  if (specialized)
+    return (directive == "elif" ? "+#elif " : "+#if ") result
+}
+
+function process_preprocessor_statement(    text, parts, replacement, i) {
+  text = $0
+  gsub(/\/\*([^*]|\*+[^*/])*\*+\//, " ", text)
+  sub(/[ \t]+$/, "", text)
+  if (match(text, /^\+[ \t]*#[ \t]*(ifdef|ifndef|if|elif|else|endif)\>[ \t]*(.*)$/, parts))
+    replacement = select_branch(parts[1], parts[2])
+  else
+    discard = !output
+
+  if (discard) {
     if (lines >= 1 && line[lines - 1] == "+")
       delete_next_blank_line = 1
+  } else if (replacement != "") {
+    line[lines++] = replacement
+    if (blank_deleted_code)
+      for (i = 1; i < input_line_count; i++)
+        line[lines++] = "+"
+    else
+      lines_less_added += input_line_count - 1
+  } else {
+    for (i = 0; i < input_line_count; i++)
+      line[lines++] = input_line[i]
   }
-
-  if (evaluated ~ "^\\+#if")
-    if_discarded[if_nesting_level] = discard
 }
 
 function reset_hunk_state_variables() {
@@ -691,7 +407,15 @@ BEGIN {
     generating_upstream_patch_defined = 0
   if (config_tcp_zero_copy_transfer_completion_notification_undefined != 0 && config_tcp_zero_copy_transfer_completion_notification_undefined != 1)
     config_tcp_zero_copy_transfer_completion_notification_undefined = 0
-  # Variable initialization.
+  target_macros()
+  precedence["||"] = 1
+  precedence["&&"] = 2
+  precedence["=="] = precedence["!="] = 3
+  precedence["<"] = precedence["<="] = precedence[">"] = precedence[">="] = 4
+  precedence["<<"] = precedence[">>"] = 5
+  precedence["+"] = precedence["-"] = 6
+  precedence["*"] = precedence["/"] = 7
+
   context_lines = 3
   process_file = 0
   reset_hunk_state_variables()
