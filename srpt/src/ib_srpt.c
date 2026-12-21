@@ -4670,8 +4670,7 @@ static int __init srpt_init_module(void)
 	}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 65))
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8
 	srpt_net_ns = kobj_ns_grab_current(KOBJ_NS_TYPE_NET);
 #else
 	srpt_net_ns = to_net_ns(kobj_ns_grab_current(KOBJ_NS_TYPE_NET));
@@ -4720,8 +4719,7 @@ destroy_id:
 
 drop_ns:
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 65))
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8
 	kobj_ns_drop(KOBJ_NS_TYPE_NET, srpt_net_ns);
 #else
 	kobj_ns_drop(KOBJ_NS_TYPE_NET, to_ns_common(srpt_net_ns));
@@ -4745,8 +4743,7 @@ static void __exit srpt_cleanup_module(void)
 		rdma_destroy_id(srpt_listen_id);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 65))
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8
 	kobj_ns_drop(KOBJ_NS_TYPE_NET, srpt_net_ns);
 #else
 	kobj_ns_drop(KOBJ_NS_TYPE_NET, to_ns_common(srpt_net_ns));

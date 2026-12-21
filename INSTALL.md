@@ -21,9 +21,9 @@ If the following packages have not yet been installed, install these now:
 
 ## Supported kernel versions
 
-The maintained list of supported upstream and distribution kernels is the
-`ABT_KERNELS` list in `nightly/conf/nightly.conf`. The GitHub Actions
-regression matrix is a subset and is not the complete support list.
+Check the [kernel matrix](nightly/conf/nightly.conf) (`ABT_KERNELS`) and
+the [support policy](README.md#supported-kernels) before building SCST.
+GitHub Actions tests a subset of this matrix.
 
 ## Building SCST
 
