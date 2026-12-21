@@ -161,8 +161,8 @@ use the workflow's build and run commands from the parent of both
 checkouts with the same analyzer name and a fresh evidence directory.
 
 Each native check requires positive coverage and saves an audited run.
-The runner verifies the whole selection, both Git commits and the observed
-exit status before returning it. For Cppcheck, CSA and clang-tidy,
+The runner verifies the whole selection, both Git commits, clean worktrees
+and the observed exit status before returning it. For Cppcheck, CSA and clang-tidy,
 `osa-k run` exports the database once within the job. The runner verifies
 `KUNIT_TEST=y` and `KUNIT_LABEL=ALL` in the resulting report.
 
