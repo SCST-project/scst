@@ -2471,11 +2471,15 @@ static inline void *bsg_job_sense(struct bsg_job *job)
 
 #define scsi_sense_code(asc, ascq)	((((asc) & 0xff) << 8) | ((ascq) & 0xff))
 
+/* qlt_send_resp_ctio() calls this helper outside Cppcheck's source scope. */
+/* cppcheck-suppress unusedFunction symbolName=scsi_sense_code_asc */
 static inline u8 scsi_sense_code_asc(u16 code)
 {
 	return code >> 8;
 }
 
+/* qlt_send_resp_ctio() calls this helper outside Cppcheck's source scope. */
+/* cppcheck-suppress unusedFunction symbolName=scsi_sense_code_ascq */
 static inline u8 scsi_sense_code_ascq(u16 code)
 {
 	return code & 0xff;
