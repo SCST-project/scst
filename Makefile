@@ -167,12 +167,9 @@ help:
 		'  shellcheck                    check Bash scripts' \
 		'  OSA_K=path                    OSA-K executable (default: osa-k on PATH)' \
 		'  analyzer-policy               show OSA-K policy for ANALYZER (default: all)' \
-		'  sparse, smatch                analyze modules and KUnit through Kbuild' \
-		'  coccicheck, checkpatch        check maintained C sources and headers' \
-		'  csa, clang-tidy, cppcheck     analyze modules and userspace programs' \
 		'  compile-commands              export configured compiler commands for tools/editors' \
 		'  COMPILE_COMMANDS=path         database output (default: compile_commands.json)' \
-		'  all-lint                      run SCST style and the full OSA-K suite' \
+		'  lint                          run SCST linters' \
 		'  scs_lint                      check SCST code style rules (doc/scs.md)' \
 		'  lint-test                     test SCST build operations and validate policy' \
 		'  analyzer-tests                exercise SCST models through OSA-K' \
@@ -270,22 +267,17 @@ shellcheck:
 	scripts/source/run-shellcheck
 
 OSA_K ?= osa-k
-OSA_K_TOOLS := sparse smatch coccicheck checkpatch csa clang-tidy cppcheck
 OSA_K_PROJECT := --config-dir scripts/policy --project scst
 COMPILE_COMMANDS ?= $(CURDIR)/compile_commands.json
 
-.PHONY: $(OSA_K_TOOLS) all-lint analyzer-policy compile-commands compile-commands-cli
-$(OSA_K_TOOLS) all-lint compile-commands: export KERNEL_BUILD := $(abspath $(KDIR))
-$(OSA_K_TOOLS) all-lint: export TARGET_KERNEL_RELEASE := $(KVER)
-$(OSA_K_TOOLS) all-lint compile-commands: export CC := $(CC)
-$(OSA_K_TOOLS) all-lint:
-	@"$(OSA_K)" run $(if $(filter all-lint,$@),all,$@) $(OSA_K_PROJECT) --require-coverage --audit
-
-all-lint: scs_lint
+.PHONY: lint analyzer-policy compile-commands compile-commands-cli
+lint: scs_lint
 
 analyzer-policy:
 	@"$(OSA_K)" policy show $(or $(ANALYZER),all) $(OSA_K_PROJECT)
 
+compile-commands: export KERNEL_BUILD := $(abspath $(KDIR))
+compile-commands: export CC := $(CC)
 compile-commands:
 	@"$(OSA_K)" project compile-commands $(OSA_K_PROJECT) --output "$(COMPILE_COMMANDS)"
 

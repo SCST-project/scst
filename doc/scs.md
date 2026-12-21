@@ -25,5 +25,6 @@ KUnit helpers.
 and headers. Comments, string literals and preprocessor directives (including
 macro definitions) are outside this rule. There are no per-file waivers.
 
-Run `make scs_lint` for all tracked project sources or
+Run [`make lint`](../scripts/README.md#scst-linters) for all SCST linters.
+To check only SCS rules, use `make scs_lint` for all tracked project sources or
 `scripts/scs_lint/run_scs_lint.sh path/to/file.c` for explicit files.
