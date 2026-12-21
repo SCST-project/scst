@@ -18,7 +18,12 @@
 
 #include <linux/types.h>
 #include <linux/dlm.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
+#include <linux/umh.h>
+#else
 #include <linux/kmod.h>
+#endif
 #include <linux/vmalloc.h>
 #ifdef INSIDE_KERNEL_TREE
 #include <scst/scst.h>
