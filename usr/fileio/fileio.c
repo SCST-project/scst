@@ -23,6 +23,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -164,7 +165,7 @@ static void usage(void)
 	printf("  -u, --unreg_before_close Unregister before close\n");
 	printf("  -D, --sgv_disable_clustered_pool Disable clustered SGV pool\n");
 	printf("  -R, --prealloc_buffers=n Prealloc n buffers\n");
-	printf("  -Z, --prealloc_buffer_size=n Sets the size in KB of each prealloced buffer\n");
+	printf("  -Z, --prealloc_buffer_size=n Preallocated buffer size in KiB\n");
 	printf("  -M, --multi_cmd=v  Use or not multi-commands processing (default: 1)\n");
 #if defined(DEBUG) || defined(TRACING)
 	printf("  -d, --debug=level	Debug tracing level\n");
@@ -595,9 +596,20 @@ int main(int argc, char **argv)
 		case 'R':
 			prealloc_buffers_num = atoi(optarg);
 			break;
-		case 'Z':
-			prealloc_buffer_size = atoi(optarg) * 1024;
+		case 'Z': {
+			char *end;
+			long kib;
+
+			errno = 0;
+			kib = strtol(optarg, &end, 10);
+			if (errno || end == optarg || *end || kib < 0 || kib > INT_MAX / 1024) {
+				PRINT_ERROR("Invalid preallocation size in KiB: %s", optarg);
+				res = -EINVAL;
+				goto out_usage;
+			}
+			prealloc_buffer_size = kib * 1024;
 			break;
+		}
 		case 'M':
 			use_multi = atoi(optarg);
 			break;
