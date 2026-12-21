@@ -8,7 +8,6 @@ struct qla_pool_fixture {
 	struct scst_tgt target;
 	struct scst_tgt_template tmplate;
 	struct sqa_scst_tgt *allocated;
-	unsigned long *bitmap;
 	unsigned int maps_freed;
 	unsigned int pools_freed;
 	unsigned int registrations;
@@ -88,7 +87,6 @@ static void qla_pool_exit(struct kunit *test)
 
 	if (f->allocated)
 		sqa_free_tgt(f->allocated);
-	kfree(f->bitmap);
 }
 
 enum qla_pool_failure {
@@ -151,87 +149,45 @@ static void qla_pool_lifetime_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, f->registrations, p->registrations);
 }
 
-static const unsigned int qla_bitmap_sizes[] = {
+static const unsigned int qla_pool_sizes[] = {
 	1, BITS_PER_LONG, BITS_PER_LONG + 1, SQA_DEFAULT_TAGS,
 };
 
-static void qla_bitmap_desc(const unsigned int *size, char *desc)
+static void qla_pool_size_desc(const unsigned int *size, char *desc)
 {
 	snprintf(desc, KUNIT_PARAM_DESC_SIZE, "%u_tags", *size);
 }
 
-KUNIT_ARRAY_PARAM(qla_bitmap, qla_bitmap_sizes, qla_bitmap_desc);
+KUNIT_ARRAY_PARAM(qla_pool_size, qla_pool_sizes, qla_pool_size_desc);
 
-static void qla_bitmap_allocation_test(struct kunit *test)
+static void qla_pool_exhaustion_test(struct kunit *test)
 {
 	unsigned int tags = *(const unsigned int *)test->param_value;
 	struct qla_pool_fixture *f = test->priv;
-	size_t bytes = BITS_TO_LONGS(tags) * sizeof(*f->bitmap);
-	unsigned int i;
+	struct sqa_scst_tgt *sqa_tgt;
+	struct sbitmap_queue *pool;
+	unsigned int i, cpu, spare_cpu;
+	int tag = -1;
 
-	KUNIT_ASSERT_EQ(test, sqa_init_tag_bitmap(&f->bitmap, tags), 0);
-	KUNIT_ASSERT_NOT_NULL(test, f->bitmap);
-	/* Check the allocation before touching the high bits, even without KASAN. */
-	KUNIT_ASSERT_GE(test, ksize(f->bitmap), bytes);
-	for (i = 0; i < BITS_TO_LONGS(tags); i++)
-		KUNIT_EXPECT_EQ(test, f->bitmap[i], 0UL);
-	set_bit(tags - 1, f->bitmap);
-	KUNIT_EXPECT_TRUE(test, test_bit(tags - 1, f->bitmap));
-}
+	KUNIT_ASSERT_GT(test, tags, 0U);
+	sqa_tgt = sqa_alloc_tgt(&f->tmplate, "qla-pool-test", tags, 64);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, sqa_tgt);
+	f->allocated = sqa_tgt;
+	pool = &sqa_tgt->tgt_tag_pool;
 
-static unsigned long *qla_bitmap_no_memory(unsigned int tag_num)
-{
-	return NULL;
-}
-
-static void qla_bitmap_allocation_failure_test(struct kunit *test)
-{
-	struct qla_pool_fixture *f = test->priv;
-
-	kunit_activate_static_stub(test, sqa_alloc_tag_bitmap, qla_bitmap_no_memory);
-	KUNIT_EXPECT_EQ(test, sqa_init_tag_bitmap(&f->bitmap, SQA_DEFAULT_TAGS), -ENOMEM);
-	KUNIT_EXPECT_PTR_EQ(test, f->bitmap, NULL);
-}
-
-static void qla_bitmap_exhaustion_test(struct kunit *test)
-{
-	unsigned int tags = *(const unsigned int *)test->param_value;
-	unsigned int words = BITS_TO_LONGS(tags);
-	unsigned long *bitmap;
-	unsigned int i;
-
-	/* A zero guard word makes an out-of-range claim observable without an OOB. */
-	bitmap = kunit_kcalloc(test, words + 1, sizeof(*bitmap), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, bitmap);
-	for (i = 0; i < tags; i++)
-		KUNIT_EXPECT_EQ(test, sqa_get_tag_bitmap(bitmap, tags), (int)i);
-
-	KUNIT_EXPECT_EQ(test, sqa_get_tag_bitmap(bitmap, tags), -ENOENT);
-	KUNIT_EXPECT_EQ(test, bitmap[words], 0UL);
-	if (tags % BITS_PER_LONG)
-		KUNIT_EXPECT_EQ(test, bitmap[words - 1], BITMAP_LAST_WORD_MASK(tags));
-
-	/* The last valid tag remains reusable after the pool was exhausted. */
-	clear_bit(tags - 1, bitmap);
-	KUNIT_EXPECT_EQ(test, sqa_get_tag_bitmap(bitmap, tags), (int)tags - 1);
-	KUNIT_EXPECT_EQ(test, sqa_get_tag_bitmap(bitmap, tags), -ENOENT);
-	KUNIT_EXPECT_EQ(test, bitmap[words], 0UL);
-}
-
-static void qla_bitmap_empty_pool_test(struct kunit *test)
-{
-	unsigned long guard = 0;
-
-	KUNIT_EXPECT_EQ(test, sqa_get_tag_bitmap(&guard, 0), -ENOENT);
-	KUNIT_EXPECT_EQ(test, guard, 0UL);
+	for (i = 0; i < tags; i++) {
+		tag = sbitmap_queue_get(pool, &cpu);
+		KUNIT_ASSERT_GE(test, tag, 0);
+		KUNIT_ASSERT_LT(test, (unsigned int)tag, tags);
+	}
+	KUNIT_EXPECT_LT(test, sbitmap_queue_get(pool, &spare_cpu), 0);
+	sbitmap_queue_clear(pool, tag, cpu);
+	KUNIT_EXPECT_EQ(test, sbitmap_queue_get(pool, &spare_cpu), tag);
 }
 
 static struct kunit_case qla_pool_test_cases[] = {
 	KUNIT_CASE_PARAM(qla_pool_lifetime_test, qla_pool_gen_params),
-	KUNIT_CASE_PARAM(qla_bitmap_allocation_test, qla_bitmap_gen_params),
-	KUNIT_CASE(qla_bitmap_allocation_failure_test),
-	KUNIT_CASE_PARAM(qla_bitmap_exhaustion_test, qla_bitmap_gen_params),
-	KUNIT_CASE(qla_bitmap_empty_pool_test),
+	KUNIT_CASE_PARAM(qla_pool_exhaustion_test, qla_pool_size_gen_params),
 	{}
 };
 

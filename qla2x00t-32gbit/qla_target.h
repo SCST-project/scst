@@ -22,14 +22,8 @@
 #include "qla_def.h"
 #include "qla_dsd.h"
 
-/* See also commit ce65e5b97b19 ("target: Add DIF related base definitions") # v3.14. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0) || \
-	defined(RHEL_MAJOR) && RHEL_MAJOR -0 >= 7
 #ifdef SCST_DIF_NO_CHECK_APP_TAG
 #define QLA_ENABLE_PI 1
-#else
-#define QLA_ENABLE_PI 0
-#endif
 #else
 #define QLA_ENABLE_PI 0
 #endif
@@ -51,7 +45,7 @@
  * Must be changed on any change in any initiator visible interfaces or
  * data in the target add-on
  */
-#define QLA2XXX_TARGET_MAGIC	269
+#define QLA2XXX_TARGET_MAGIC	270
 
 /*
  * Must be changed on any change in any target visible interfaces or
@@ -911,13 +905,6 @@ struct qla_tgt_cmd {
 	struct se_cmd se_cmd;
 	struct list_head sess_cmd_list;
 	struct scst_cmd *scst_cmd;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0)
-	/*
-	 * Used if neither <linux/bitmap.h> nor <linux/percpu_ida.h> are
-	 * available.
-	 */
-	unsigned int map_tag;
-#endif
 #if !HAVE_SE_CMD_TAG
 	u64 tag;
 #endif

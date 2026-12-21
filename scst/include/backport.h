@@ -46,7 +46,7 @@
 
 #include <linux/bio.h>
 #include <linux/blkdev.h>	/* struct request_queue */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 21, 0) || \
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0) || \
 	(defined(RHEL_MAJOR) && RHEL_MAJOR - 0 >= 8)
 #include <linux/blk-mq.h>
 #endif
@@ -199,30 +199,6 @@ struct bio *bio_alloc_backport(struct block_device *bdev,
 
 #endif
 
-/* <linux/blk_types.h> */
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
-enum {
-	REQ_OP_SCSI_IN	= REQ_OP_DRV_IN,
-	REQ_OP_SCSI_OUT	= REQ_OP_DRV_OUT,
-};
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0) &&		\
-	(!defined(RHEL_RELEASE_CODE) ||				\
-	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 2))
-/*
- * See also commit 342a72a33407 ("block: Introduce the type blk_opf_t") # v6.0
- */
-/*
- * This guarded alias preserves the kernel API type and its version-specific
- * representation; replacing it with a private structure or enum would break
- * compatible call sites.
- */
-/* checkpatch-suppress NEW_TYPEDEFS ; See the contract above. */
-typedef unsigned int blk_opf_t;
-#endif
-
 /* <linux/blk-mq.h> */
 
 /*
@@ -231,7 +207,7 @@ typedef unsigned int blk_opf_t;
 /* cppcheck-suppress unusedFunction symbolName=scst_blk_rq_cpu */
 static inline unsigned int scst_blk_rq_cpu(struct request *rq)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 21, 0) &&	\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0) &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8)
 	return rq->cpu;
 #else
@@ -290,6 +266,30 @@ static inline unsigned int blk_mq_num_online_queues(unsigned int max_queues)
 {
 	return blk_mq_num_queues(cpu_online_mask, max_queues);
 }
+#endif
+
+/* <linux/blk_types.h> */
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
+enum {
+	REQ_OP_SCSI_IN	= REQ_OP_DRV_IN,
+	REQ_OP_SCSI_OUT	= REQ_OP_DRV_OUT,
+};
+#endif
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 2))
+/*
+ * See also commit 342a72a33407 ("block: Introduce the type blk_opf_t") # v6.0
+ */
+/*
+ * This guarded alias preserves the kernel API type and its version-specific
+ * representation; replacing it with a private structure or enum would break
+ * compatible call sites.
+ */
+/* checkpatch-suppress NEW_TYPEDEFS ; See the contract above. */
+typedef unsigned int blk_opf_t;
 #endif
 
 /* <linux/blkdev.h> */
@@ -658,8 +658,6 @@ static inline struct dentry *debugfs_create_file_backport(const char *name, umod
 	struct device_attribute dev_attr_##_name = __ATTR_RW(_name)
 #endif
 
-/* <linux/dlm.h> */
-
 /* <linux/dmapool.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0) && !defined(RHEL_MAJOR)
@@ -831,7 +829,7 @@ static inline void kunmap_local(const void *addr)
 
 /* <linux/iocontext.h> */
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 21, 0) || \
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0) || \
 	(defined(RHEL_MAJOR) && RHEL_MAJOR - 0 >= 8)
 
 static inline struct io_context *
@@ -988,6 +986,13 @@ static inline long pin_user_pages_backport(unsigned long start,
 #define secs_to_jiffies(_secs) ((unsigned long)((_secs) * HZ))
 #endif
 
+/* <linux/kernel.h> */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
+/* See also commit ef951599074b ("lib: move strtobool() to kstrtobool()") # v4.6. */
+#define kstrtobool strtobool
+#endif
+
 /* <linux/kobject_ns.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0) &&		\
@@ -1086,7 +1091,8 @@ static inline void lockdep_unregister_key(struct lock_class_key *key)
 #define mutex_release(l, i) lock_release(l, 0, i)
 #endif
 
-/* <linux/mempoool.h> */
+/* <linux/mempool.h> */
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0)
 /*
  * See also commit 4e3ca3e033d1 ("mm/mempool: allow NULL `pool' pointer in
@@ -1114,8 +1120,7 @@ static inline void mempool_destroy_backport(mempool_t *pool)
 /* <linux/mm.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0) &&	\
-	(!defined(RHEL_MAJOR) ||			\
-	 (RHEL_MAJOR - 0 == 7 && RHEL_MINOR - 0 < 5)) &&	\
+	!defined(RHEL_MAJOR) &&				\
 	!defined(_COMPAT_LINUX_MM_H)
 #if !defined(UEK_KABI_RENAME)
 /* See also commit a7c3e901a46f ("mm: introduce kv[mz]alloc helpers") # v4.12 */
@@ -1217,41 +1222,6 @@ static inline void *vcalloc(size_t n, size_t size)
 {
 	return vzalloc(n * size);
 }
-#endif
-
-/* <linux/preempt.h> */
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-/*
- * See also commit 15115830c887 ("preempt: Cleanup the macro maze a bit") # v5.11.
- */
-#define in_hardirq()	(hardirq_count())
-#endif
-
-/* <linux/shrinker.h> */
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0) &&		\
-	(!defined(RHEL_RELEASE_CODE) ||				\
-	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 3))
-/*
- * See also commit e33c267ab70d ("mm: shrinkers: provide shrinkers with
- * names") # v6.0.
- */
-static inline int
-register_shrinker_backport(struct shrinker *shrinker, const char *fmt, ...)
-{
-/*
- * See also commit 1d3d4437eae1 ("vmscan: per-node deferred work") # v3.12
- */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)
-	return register_shrinker(shrinker);
-#else
-	register_shrinker(shrinker);
-	return 0;
-#endif
-}
-
-#define register_shrinker register_shrinker_backport
 #endif
 
 /* <linux/module.h> */
@@ -1580,6 +1550,15 @@ static inline unsigned long percpu_ref_read(struct percpu_ref *ref)
 	return READ_REF_COUNT(ref) - !percpu_ref_is_dying(ref);
 }
 
+/* <linux/preempt.h> */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+/*
+ * See also commit 15115830c887 ("preempt: Cleanup the macro maze a bit") # v5.11.
+ */
+#define in_hardirq()	(hardirq_count())
+#endif
+
 /* <linux/rcupdate.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0) &&	\
@@ -1644,6 +1623,32 @@ static const struct file_operations __name ## _fops = {			\
 	.llseek		= seq_lseek,					\
 	.release	= single_release,				\
 }
+#endif
+
+/* <linux/shrinker.h> */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 3))
+/*
+ * See also commit e33c267ab70d ("mm: shrinkers: provide shrinkers with
+ * names") # v6.0.
+ */
+static inline int
+register_shrinker_backport(struct shrinker *shrinker, const char *fmt, ...)
+{
+/*
+ * See also commit 1d3d4437eae1 ("vmscan: per-node deferred work") # v3.12
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)
+	return register_shrinker(shrinker);
+#else
+	register_shrinker(shrinker);
+	return 0;
+#endif
+}
+
+#define register_shrinker register_shrinker_backport
 #endif
 
 /* <linux/slab.h> */
@@ -2408,12 +2413,7 @@ static inline void scsi_req_init(struct request *rq)
 }
 #endif
 
-/* <linux/bsg-lib.h> */
-
-/*
- * Note: the function bsg_job_sense() exists only in SCST but not in any
- * upstream kernel.
- */
+/* The SCST helper for <linux/bsg-lib.h> needs scsi_req() and SREQ_SENSE() above. */
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0) &&	\
 	!defined(CONFIG_SUSE_KERNEL)) ||			\
 	(LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0) &&	\
@@ -2543,6 +2543,16 @@ static inline int fc_block_rport(struct fc_rport *rport)
 }
 #endif
 
+/* <target/target_core_base.h> */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0)
+/* See also commit 68d81f40047c ("scsi: remove MSG_*_TAG defines") # v3.19. */
+#define TCM_SIMPLE_TAG	0x20
+#define TCM_HEAD_TAG	0x21
+#define TCM_ORDERED_TAG	0x22
+#define TCM_ACA_TAG	0x24
+#endif
+
 /* <uapi/scsi/fc/fc_els.h> */
 
 /* See also commit a7dff3ad4787 ("scsi: fc: add FPIN ELS definition") # v5.2 */
@@ -2564,21 +2574,6 @@ static inline int fc_block_rport(struct fc_rport *rport)
 	(!defined(UEK_KABI_RENAME) ||				\
 	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0))
 #define ELS_RDP 0x18
-#endif
-
-/* <target/target_core_base.h> */
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0)
-/* See also commit 68d81f40047c ("scsi: remove MSG_*_TAG defines") # v3.19. */
-#define TCM_SIMPLE_TAG	0x20
-#define TCM_HEAD_TAG	0x21
-#define TCM_ORDERED_TAG	0x22
-#define TCM_ACA_TAG	0x24
-#endif
-
-/* ef951599074b lib: move strtobool() to kstrtobool() */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-#define kstrtobool strtobool
 #endif
 
 #endif /* _SCST_BACKPORT_H_ */

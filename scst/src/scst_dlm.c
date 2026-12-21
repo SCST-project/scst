@@ -679,18 +679,10 @@ out:
 	return ret;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0) ||		\
-	(defined(RHEL_RELEASE_CODE) &&				\
-	 RHEL_RELEASE_CODE - 0 >= RHEL_RELEASE_VERSION(7, 5))
-#define HAVE_ITERATE_DIR
-#endif
-
-#ifdef HAVE_ITERATE_DIR
 struct scst_dlm_readdir_context {
 	struct dir_context ctx;
 	char *entries;
 };
-#endif
 
 /* Append the name of each directory entry to the buffer @arg points to. */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0)
@@ -715,9 +707,6 @@ scst_dlm_filldir(struct dir_context *arg, const char *name_arg,
 #endif
 {
 	char *p, *q, name[64];
-#ifndef HAVE_ITERATE_DIR
-	char **entries = arg;
-#else
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0)
 	struct scst_dlm_readdir_context *ctx =
 		container_of((struct dir_context *)arg, typeof(*ctx), ctx);
@@ -726,7 +715,6 @@ scst_dlm_filldir(struct dir_context *arg, const char *name_arg,
 		container_of(arg, typeof(*ctx), ctx);
 #endif
 	char **entries = &ctx->entries;
-#endif
 	int i;
 	size_t len;
 
@@ -761,6 +749,9 @@ static const char scst_dlm_comms_dir[] = "/sys/kernel/config/dlm/cluster/comms";
 SCST_KUNIT_VISIBLE
 int scst_dlm_read_nodeids(char **entries)
 {
+	struct scst_dlm_readdir_context ctx = {
+		.ctx.actor = scst_dlm_filldir,
+	};
 	struct file *comms;
 	int ret;
 
@@ -773,20 +764,9 @@ int scst_dlm_read_nodeids(char **entries)
 	comms = scst_filp_open(scst_dlm_comms_dir, 0, 0400);
 	if (IS_ERR(comms))
 		return PTR_ERR(comms);
-#ifndef HAVE_ITERATE_DIR
-	ret = vfs_readdir(comms, scst_dlm_filldir, entries);
-#else
-	{
-		struct scst_dlm_readdir_context ctx = {
-			.ctx = {
-				.actor = scst_dlm_filldir,
-			},
-			.entries = *entries,
-		};
-		ret = iterate_dir(comms, &ctx.ctx);
-		*entries = ctx.entries;
-	}
-#endif
+	ctx.entries = *entries;
+	ret = iterate_dir(comms, &ctx.ctx);
+	*entries = ctx.entries;
 	filp_close(comms, NULL);
 	return ret;
 }

@@ -305,7 +305,7 @@ struct scsi_host_template qla2xxx_driver_template = {
 #endif
 	.this_id		= -1,
 	.cmd_per_lun		= 3,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 21, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
 	.use_clustering		= ENABLE_CLUSTERING,
 #endif
 	.sg_tablesize		= SG_ALL,

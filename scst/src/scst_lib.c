@@ -5670,7 +5670,7 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)
 		ini_unchecked_isa_dma = shost->unchecked_isa_dma;
 #endif
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 21, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
 		ini_use_clustering = shost->use_clustering == ENABLE_CLUSTERING;
 #else
 		ini_use_clustering = !(shost->dma_boundary == PAGE_SIZE - 1 &&
@@ -9052,7 +9052,7 @@ static RQ_END_IO_RET scsi_end_async(struct request *req, blk_status_t error,
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 17, 0)
 	lockdep_assert_held(req->q->queue_lock);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 21, 0) &&	\
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0) &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8)
 	if (!req->q->mq_ops)
 		lockdep_assert_held(req->q->queue_lock);
@@ -9090,7 +9090,7 @@ static RQ_END_IO_RET scsi_end_async(struct request *req, blk_status_t error,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 2))
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 21, 0) &&	\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0) &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8)
 	/* See also commit 92bc5a24844a ("block: remove __blk_put_request()") */
 	__blk_put_request(req->q, req);
@@ -15681,12 +15681,7 @@ out_unlock:
 
 void scst_vfs_unlink_and_put(struct path *path)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 13, 0) &&	\
-	!defined(RHEL_MAJOR) &&				\
-	(!defined(CONFIG_SUSE_KERNEL) ||		\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0))
-	vfs_unlink(path->dentry->d_parent->d_inode, path->dentry);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
 	vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
