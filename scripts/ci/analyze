@@ -32,5 +32,5 @@ status=0
     --require-coverage --audit --run-dir "$evidence/run" || status=$?
 "$OSA_K" report verify --run "$evidence/run" --project scst --analyzer "$tool" \
     --commit "$project_commit" --kit-commit "$kit_commit" --expect-status "$status" \
-    --require-full --require-coverage "${build_checks[@]}" 2>&1 | tee "$evidence/verdict.txt"
+    --require-clean-worktrees --require-full --require-coverage "${build_checks[@]}" 2>&1 | tee "$evidence/verdict.txt"
 exit "$status"
