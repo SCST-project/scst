@@ -72,6 +72,7 @@
 #include <rdma/ib_verbs.h>
 #include <scsi/scsi_cmnd.h>	/* struct scsi_cmnd */
 #include <scsi/scsi_eh.h>	/* scsi_build_sense_buffer() */
+#include <scsi/scsi_host.h>
 struct scsi_target;
 #include <scsi/scsi_transport_fc.h> /* struct bsg_job */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
@@ -2432,6 +2433,21 @@ static inline unsigned int scsi_prot_interval(struct scsi_cmnd *scmd)
 static inline void scsi_done(struct scsi_cmnd *cmd)
 {
 	return cmd->scsi_done(cmd);
+}
+#endif
+
+/* <scsi/scsi_host.h> */
+
+/* See also commit e83b47309f73 ("scsi: core: Drop Scsi_Host.default_lock") # v7.4. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+static inline spinlock_t *scst_host_lock(struct Scsi_Host *shost)
+{
+	return &shost->host_lock;
+}
+#else
+static inline spinlock_t *scst_host_lock(const struct Scsi_Host *shost)
+{
+	return shost->host_lock;
 }
 #endif
 

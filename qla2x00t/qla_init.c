@@ -2655,10 +2655,10 @@ qla2x00_rport_del(void *data)
 	struct fc_rport *rport;
 	unsigned long flags;
 
-	spin_lock_irqsave(fcport->vha->host->host_lock, flags);
+	spin_lock_irqsave(scst_host_lock(fcport->vha->host), flags);
 	rport = fcport->drport ? fcport->drport : fcport->rport;
 	fcport->drport = NULL;
-	spin_unlock_irqrestore(fcport->vha->host->host_lock, flags);
+	spin_unlock_irqrestore(scst_host_lock(fcport->vha->host), flags);
 	if (rport) {
 		fc_remote_port_delete(rport);
 #ifdef CONFIG_SCSI_QLA2XXX_TARGET
@@ -3052,9 +3052,9 @@ qla2x00_reg_remote_port(scsi_qla_host_t *vha, fc_port_t *fcport)
 	if (qla_target.tgt_fc_port_added)
 		qla_target.tgt_fc_port_added(fcport->vha, fcport);
 #endif /* CONFIG_SCSI_QLA2XXX_TARGET */
-	spin_lock_irqsave(fcport->vha->host->host_lock, flags);
+	spin_lock_irqsave(scst_host_lock(fcport->vha->host), flags);
 	*((fc_port_t **)rport->dd_data) = fcport;
-	spin_unlock_irqrestore(fcport->vha->host->host_lock, flags);
+	spin_unlock_irqrestore(scst_host_lock(fcport->vha->host), flags);
 
 	rport->supported_classes = fcport->supported_classes;
 

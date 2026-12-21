@@ -117,7 +117,7 @@ size_t qlt_del_vtarget(u64 port_name)
 		vha = tgt->vha;
 		shost = vha->host;
 		fc_host = shost_to_fc_host(shost);
-		spin_lock_irqsave(shost->host_lock, flags);
+		spin_lock_irqsave(scst_host_lock(shost), flags);
 		/* We only allow support on Channel 0 !!! */
 		list_for_each_entry(vport, &fc_host->vports, peers) {
 			if (vport->channel == 0 &&
@@ -129,7 +129,7 @@ size_t qlt_del_vtarget(u64 port_name)
 				break;
 			}
 		}
-		spin_unlock_irqrestore(shost->host_lock, flags);
+		spin_unlock_irqrestore(scst_host_lock(shost), flags);
 		if (match)
 			break;
 	}
