@@ -58,33 +58,11 @@ otherwise.
 
 ## Kernel compatibility and backports
 
-`include/backport.h` is the shared compatibility layer for kernel APIs used by
-the core, handlers, and target drivers. Keep its entries grouped and sorted by
-the upstream header that owns the API, as required by the file prologue. Model
-actual API availability: inspect the upstream introduction, stable-series
-backports, and relevant RHEL, UEK, SUSE, or Ubuntu differences instead of
-assuming that the base kernel version is sufficient.
+Before changing kernel API compatibility code, read
+[Kernel backports](../doc/KERNEL-BACKPORTS.md).
 
-- For a generic kernel helper or type, keep normal call sites on the current
-  API and put the narrow compatibility wrapper, alias, or fallback in
-  `backport.h` when that matches existing practice. Keep behavior-specific
-  branches and component capability probes, such as RDMA conftests, with the
-  component that owns them.
-- `backport.h` is included through `scst.h` and `scst_debug.h` and is installed
-  for external module builds. Audit the core, device handlers, all target
-  drivers, and installed-header consumers after changing it. Do not assume
-  that the generated interface hash detects every installed-header change;
-  verify the current hash inputs in `src/Makefile`.
-- `scripts/kernel/generate-kernel-patch` includes this header in generated in-tree
-  patches, and `scripts/kernel/specialize-patch` evaluates recognized compatibility
-  predicates. Audit both scripts when adding a new predicate form or vendor
-  feature macro.
-- Use the root-defined `ABT_KERNELS` matrix in `nightly/conf/nightly.conf` as
-  the support boundary. Do not remove an old compatibility branch based only
-  on a README minimum or mainline age; first confirm that no listed upstream
-  or distribution kernel needs it. Backport changes call for focused
-  multi-kernel regression coverage around the affected version boundary and
-  representative vendor kernels.
+Shared kernel API backports belong in `include/backport.h`. Keep driver-specific
+behavior and capability probes such as RDMA conftests in the owning component.
 
 ## Generated files and validation
 
