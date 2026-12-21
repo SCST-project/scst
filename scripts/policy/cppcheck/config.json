@@ -216,6 +216,7 @@
         "linux/types.h",
         "linux/uaccess.h",
         "linux/uio.h",
+        "linux/umh.h",
         "linux/unaligned.h",
         "linux/unistd.h",
         "linux/usb/quirks.h",
