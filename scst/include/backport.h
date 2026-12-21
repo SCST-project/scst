@@ -2454,9 +2454,22 @@ static inline void *bsg_job_sense(struct bsg_job *job)
  * See also commit fa174f4a6576 # v6.12.119.
  * See also commit eb1fdb3360f3 # UEK-6.12.0-209.119.5.
  */
+#define ASC_ID_CRC_OR_ECC_ERROR				0x10
 #define LOGICAL_BLOCK_GUARD_CHECK_FAILED		0x1001
 #define LOGICAL_BLOCK_APPLICATION_TAG_CHECK_FAILED	0x1002
 #define LOGICAL_BLOCK_REFERENCE_TAG_CHECK_FAILED	0x1003
+
+#define scsi_sense_code(asc, ascq)	((((asc) & 0xff) << 8) | ((ascq) & 0xff))
+
+static inline u8 scsi_sense_code_asc(u16 code)
+{
+	return code >> 8;
+}
+
+static inline u8 scsi_sense_code_ascq(u16 code)
+{
+	return code & 0xff;
+}
 #endif
 
 /* <scsi/scsi_transport_fc.h> */
