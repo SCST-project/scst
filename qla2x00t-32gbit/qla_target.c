@@ -2264,6 +2264,7 @@ void qlt_free_ul_mcmd(struct qla_hw_data *ha, struct qla_tgt_mgmt_cmd *mcmd)
 		ha->tgt.tgt_ops->free_mcmd(mcmd);
 }
 
+#if QLA_ENABLE_PI
 /*
  * ha->hardware_lock supposed to be held on entry. Might drop it, then
  * reacquire
@@ -2333,6 +2334,7 @@ static void qlt_send_resp_ctio(struct qla_qpair *qpair, struct qla_tgt_cmd *cmd,
 out:
 	return;
 }
+#endif
 
 /* callback from target fabric module code */
 void qlt_xmit_tm_rsp(struct qla_tgt_mgmt_cmd *mcmd)
