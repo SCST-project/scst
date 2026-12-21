@@ -135,6 +135,13 @@ CSA also checks nullability. Clang-tidy accepts boolean tests such as
 include `../include/debug.c` without a suspicious-include diagnostic.
 Each exception names its caller, the exact include line and the diagnostic.
 
+Clang-tidy rejects assignments in `if` conditions, including assignments in
+macro arguments. The exceptions cover the four SCST cache initializers
+and specific kernel helpers for interrupt flags, static keys, one-time
+actions and wait timeouts. Each exception names the defining tree, file
+and macro. The last expansion note must point to the assignment inside
+that macro. The caller and its arguments remain checked.
+
 Two clang-tidy checks need further review before enabling them.
 
 - `bugprone-implicit-widening-of-multiplication-result` flags kernel

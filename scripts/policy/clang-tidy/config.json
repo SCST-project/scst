@@ -5,6 +5,7 @@
   "checks": [
     "bugprone-argument-comment",
     "bugprone-assert-side-effect",
+    "bugprone-assignment-in-if-condition",
     "bugprone-bad-signal-to-kill-thread",
     "bugprone-branch-clone",
     "bugprone-chained-comparison",
@@ -115,6 +116,70 @@
     }
   ],
   "macro_exceptions": [
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "kernel",
+      "macro": "raw_local_save_flags",
+      "file": "include/linux/irqflags.h",
+      "reason": "The kernel saves CPU flags in the caller's output variable before testing the interrupt state."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "kernel",
+      "macro": "static_branch_unlikely",
+      "file": "include/linux/jump_label.h",
+      "reason": "The static key test assigns the architecture-specific result to a local boolean before returning it."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "kernel",
+      "macro": "__ONCE_LITE_IF",
+      "file": "include/linux/once_lite.h",
+      "reason": "The kernel records that a one-time action has run before returning whether to execute it."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "kernel",
+      "macro": "___wait_cond_timeout",
+      "file": "include/linux/wait.h",
+      "reason": "The wait helper sets the return value to one when the condition becomes true at timeout."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "project",
+      "macro": "INIT_CACHEP",
+      "file": "scst/src/scst_main.c",
+      "reason": "The initializer stores the cache pointer in its output argument and returns the same pointer for the allocation check."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "project",
+      "macro": "INIT_CACHEP_ALIGN",
+      "file": "scst/src/scst_main.c",
+      "reason": "The initializer stores the aligned cache pointer in its output argument and returns the same pointer for the allocation check."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "project",
+      "macro": "INIT_CACHEP_ALIGN_USERCOPY",
+      "file": "scst/src/scst_main.c",
+      "reason": "The initializer stores the aligned usercopy cache pointer in its output argument and returns the same pointer for the allocation check."
+    },
+    {
+      "id": "bugprone-assignment-in-if-condition",
+      "message": "an assignment within an 'if' condition is bug-prone",
+      "origin": "project",
+      "macro": "INIT_CACHEP_USERCOPY",
+      "file": "scst/src/scst_main.c",
+      "reason": "The initializer stores the usercopy cache pointer in its output argument and returns the same pointer for the allocation check."
+    },
     {
       "id": "bugprone-sizeof-expression",
       "message": "suspicious usage of 'sizeof()' on an expression of pointer type",
