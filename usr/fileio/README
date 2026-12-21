@@ -53,7 +53,7 @@ The following options are supported:
  - -u, --unreg_before_close: exercise the obsolete unregister ioctl
  - -D, --sgv_disable_clustered_pool: disable the clustered SGV pool
  - -R, --prealloc_buffers=n: preallocate n buffers
- - -Z, --prealloc_buffer_size=n: preallocated buffer size in KiB
+ - -Z, --prealloc_buffer_size=n: preallocated buffer size in KiB (0 to 2097151)
  - -M, --multi_cmd=v: enable or disable multi-command processing (default 1)
  - -v, --version: print the program version
  - -h, --help: print usage information
