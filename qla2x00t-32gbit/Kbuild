@@ -1,3 +1,5 @@
+CONTEXT_ANALYSIS := y
+
 ccflags-y :=	-I$(src)/../scst/include		\
 		-I$(src)/include			\
 		-Wall					\
