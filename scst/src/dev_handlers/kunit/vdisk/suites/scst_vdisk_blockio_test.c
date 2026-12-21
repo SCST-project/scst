@@ -341,6 +341,21 @@ static void blockio_write_fua_test(struct kunit *test)
 	blockio_rw_test(test, true, false);
 }
 
+static void blockio_nospc_without_unmap_test(struct kunit *test)
+{
+	struct blockio_fixture *f = test->priv;
+
+	f->vdev.thin_provisioned = false;
+	f->single_vec = true;
+	f->cmd.data_direction = SCST_DATA_WRITE;
+	blockio_exec_rw(&f->params, true, false);
+	KUNIT_ASSERT_EQ(test, f->submissions, 2U);
+	blockio_complete(test, 0, BLK_STS_OK);
+	blockio_complete(test, 1, BLK_STS_NOSPC);
+	KUNIT_EXPECT_EQ(test, f->completions, 1U);
+	blockio_expect_result(test, -ENOSPC, DATA_PROTECT, 0x27, 0x07, 0);
+}
+
 static void blockio_inline_test(struct kunit *test)
 {
 	blockio_rw_test(test, true, true);
@@ -654,6 +669,7 @@ static void blockio_alloc_test(struct kunit *test)
 static struct kunit_case blockio_cases[] = {
 	KUNIT_CASE_PARAM(blockio_read_test, blockio_error_gen_params),
 	KUNIT_CASE_PARAM(blockio_write_fua_test, blockio_error_gen_params),
+	KUNIT_CASE(blockio_nospc_without_unmap_test),
 	KUNIT_CASE_PARAM(blockio_inline_test, blockio_error_gen_params),
 	KUNIT_CASE_PARAM(blockio_flush_sync_test, blockio_error_gen_params),
 	KUNIT_CASE_PARAM(blockio_flush_async_test, blockio_error_gen_params),
