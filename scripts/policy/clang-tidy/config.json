@@ -3,12 +3,47 @@
   "coverage": "C checks on module and userspace translation units and the headers they include.",
   "coverage_set": "all",
   "checks": [
+    "bugprone-argument-comment",
+    "bugprone-assert-side-effect",
+    "bugprone-bad-signal-to-kill-thread",
     "bugprone-branch-clone",
+    "bugprone-chained-comparison",
+    "bugprone-float-loop-counter",
+    "bugprone-inc-dec-in-conditions",
+    "bugprone-incorrect-roundings",
     "bugprone-infinite-loop",
+    "bugprone-integer-division",
+    "bugprone-macro-repeated-side-effects",
+    "bugprone-misplaced-operator-in-strlen-in-alloc",
+    "bugprone-misplaced-pointer-arithmetic-in-alloc",
     "bugprone-misplaced-widening-cast",
+    "bugprone-multiple-statement-macro",
+    "bugprone-not-null-terminated-result",
+    "bugprone-posix-return",
+    "bugprone-redundant-branch-condition",
+    "bugprone-signed-char-misuse",
     "bugprone-sizeof-expression",
+    "bugprone-string-literal-with-embedded-nul",
+    "bugprone-suspicious-enum-usage",
+    "bugprone-suspicious-include",
+    "bugprone-suspicious-memory-comparison",
     "bugprone-suspicious-memset-usage",
+    "bugprone-suspicious-missing-comma",
+    "bugprone-suspicious-realloc-usage",
+    "bugprone-suspicious-semicolon",
+    "bugprone-suspicious-string-compare",
+    "bugprone-swapped-arguments",
+    "bugprone-terminating-continue",
+    "bugprone-too-small-loop-variable",
+    "bugprone-unused-return-value",
     "linuxkernel-must-check-errs"
+  ],
+  "check_options": [
+    {
+      "name": "bugprone-suspicious-string-compare.WarnOnImplicitComparison",
+      "value": "false",
+      "reason": "SCST uses nonzero comparison results as boolean tests. Keep checks for invalid comparisons with specific numeric values."
+    }
   ],
   "anchors": [
     {
@@ -34,6 +69,36 @@
         "set_current_state(state);"
       ],
       "reason": "set_current_state expands to configuration-dependent kernel code. The complete header is hashed for SCST_INTF_VER."
+    },
+    {
+      "origin": "project",
+      "file": "usr/events/debug.c",
+      "rule": "bugprone-suspicious-include",
+      "message": "suspicious #include of file with '.c' extension",
+      "source": [
+        "#include \"../include/debug.c\""
+      ],
+      "reason": "The events program compiles the shared debug implementation through its local wrapper."
+    },
+    {
+      "origin": "project",
+      "file": "usr/fileio/debug.c",
+      "rule": "bugprone-suspicious-include",
+      "message": "suspicious #include of file with '.c' extension",
+      "source": [
+        "#include \"../include/debug.c\""
+      ],
+      "reason": "The fileio program compiles the shared debug implementation through its local wrapper."
+    },
+    {
+      "origin": "project",
+      "file": "usr/stpgd/debug.c",
+      "rule": "bugprone-suspicious-include",
+      "message": "suspicious #include of file with '.c' extension",
+      "source": [
+        "#include \"../include/debug.c\""
+      ],
+      "reason": "The stpgd program compiles the shared debug implementation through its local wrapper."
     }
   ],
   "compiler_warnings": [

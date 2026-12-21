@@ -129,6 +129,21 @@ findings and missing includes. SCST lists `unusedFunction` in `enabled`
 for complete kernel and userspace profiles. Keep exceptions for
 out-of-scope consumers on individual symbols and document the caller.
 
+CSA also checks nullability. Clang-tidy accepts boolean tests such as
+`if (strcmp(a, b))` and flags invalid comparisons such as
+`if (strcmp(a, b) == 42)`. Only the three userspace debug wrappers may
+include `../include/debug.c` without a suspicious-include diagnostic.
+Each exception names its caller, the exact include line and the diagnostic.
+
+Two clang-tidy checks need further review before enabling them.
+
+- `bugprone-implicit-widening-of-multiplication-result` flags kernel
+  timeouts and byte offsets. Each call site needs a review of input
+  bounds and intermediate widths even when constant products are ignored.
+- `bugprone-unchecked-string-to-number-conversion` covers kernel
+  `sscanf` formats and userspace option parsing. Review each accepted
+  input format and its error handling before changing these parsers.
+
 For kernel builds set `KDIR` to a prepared build tree with `CONFIG_KUNIT=y`
 or `m`, module build dependencies and the Linux
 `scripts/clang-tools/gen_compile_commands.py` exporter. The default tree is

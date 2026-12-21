@@ -1,10 +1,13 @@
 {
   "scope": "sources",
-  "coverage": "Clang defaults and native core and Unix checks on each compiler action.",
+  "coverage": "Clang defaults and native core, Unix and nullability checks on each compiler action.",
   "coverage_set": "all",
   "checkers": [
     "core",
-    "unix.Malloc"
+    "deadcode",
+    "unix",
+    "security.insecureAPI.UncheckedReturn",
+    "nullability"
   ],
   "anchors": [
     {
