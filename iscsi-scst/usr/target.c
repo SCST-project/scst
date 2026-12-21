@@ -50,6 +50,11 @@ const char *iscsi_make_full_initiator_name(int per_portal_acl,
 	return buf;
 }
 
+static int lower_byte(char c)
+{
+	return tolower((unsigned char)c);
+}
+
 /*
  * Written by Jack Handy - jakkhandy@hotmail.com
  * Taken by Gennadiy Nerubayev <parakie@gmail.com> from
@@ -71,7 +76,7 @@ static int __wildcmp(const char *wild, const char *string, int recursion_level)
 		if ((*wild == '!') && recursion_level == 0)
 			return !__wildcmp(++wild, string, ++recursion_level);
 
-		if ((tolower(*wild) != tolower(*string)) && (*wild != '?'))
+		if ((lower_byte(*wild) != lower_byte(*string)) && (*wild != '?'))
 			return 0;
 
 		wild++;
@@ -88,7 +93,7 @@ static int __wildcmp(const char *wild, const char *string, int recursion_level)
 
 			mp = wild;
 			cp = string + 1;
-		} else if ((tolower(*wild) == tolower(*string)) || (*wild == '?')) {
+		} else if ((lower_byte(*wild) == lower_byte(*string)) || (*wild == '?')) {
 			wild++;
 			string++;
 		} else {
