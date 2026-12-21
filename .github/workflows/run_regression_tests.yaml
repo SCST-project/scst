@@ -27,6 +27,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test kernel patch specialization
+        run: |
+          scripts/kernel/test-specialize-patch
+          python3 scripts/kernel/test_specialize_patch.py
+
       - name: Resolve kernel matrix
         id: matrix
         shell: bash
@@ -63,7 +68,7 @@ jobs:
             echo "::error title=Regression tests::run-regression-tests failed"
             err=1
           else
-            if grep -A1 "Compiling the patched kernel" "${out}" | grep -E -q "FAILED|[1-9][0-9]* errors"; then
+            if grep -A1 "Compiling the patched kernel" "${out}" | grep -E "FAILED|[1-9][0-9]* errors" >/dev/null; then
               echo "::error title=Regression tests::Regression test failed"
               err=1
             else
