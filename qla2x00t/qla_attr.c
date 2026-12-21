@@ -2029,10 +2029,10 @@ qla2x00_dev_loss_tmo_callbk(struct fc_rport *rport)
 	if (qla_target.tgt_fc_port_deleted)
 		qla_target.tgt_fc_port_deleted(fcport->vha, fcport);
 #endif
-	spin_lock_irqsave(host->host_lock, flags);
+	spin_lock_irqsave(scst_host_lock(host), flags);
 	fcport->rport = fcport->drport = NULL;
 	*((fc_port_t **)rport->dd_data) = NULL;
-	spin_unlock_irqrestore(host->host_lock, flags);
+	spin_unlock_irqrestore(scst_host_lock(host), flags);
 
 	if (test_bit(ABORT_ISP_ACTIVE, &fcport->vha->dpc_flags))
 		return;

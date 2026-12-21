@@ -704,7 +704,7 @@ static enum scsi_qc_status qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd)
 	srb_t *sp;
 	int rval;
 
-	spin_unlock_irq(vha->host->host_lock);
+	spin_unlock_irq(scst_host_lock(vha->host));
 	if (ha->flags.eeh_busy) {
 		if (ha->flags.pci_channel_io_perm_failure) {
 			ql_dbg(ql_dbg_aer, vha, 0x9010,
@@ -785,7 +785,7 @@ static enum scsi_qc_status qla2xxx_queuecommand_lck(struct scsi_cmnd *cmd)
 		goto qc24_host_busy_free_sp;
 	}
 
-	spin_lock_irq(vha->host->host_lock);
+	spin_lock_irq(scst_host_lock(vha->host));
 
 	return 0;
 
@@ -793,15 +793,15 @@ qc24_host_busy_free_sp:
 	qla2x00_sp_free_dma(ha, sp);
 
 qc24_host_busy_lock:
-	spin_lock_irq(vha->host->host_lock);
+	spin_lock_irq(scst_host_lock(vha->host));
 	return SCSI_MLQUEUE_HOST_BUSY;
 
 qc24_target_busy:
-	spin_lock_irq(vha->host->host_lock);
+	spin_lock_irq(scst_host_lock(vha->host));
 	return SCSI_MLQUEUE_TARGET_BUSY;
 
 qc24_fail_command:
-	spin_lock_irq(vha->host->host_lock);
+	spin_lock_irq(scst_host_lock(vha->host));
 	scsi_done(cmd);
 
 	return 0;
@@ -2332,7 +2332,7 @@ size_t qla2xxx_del_vtarget(u64 port_name)
 
 		shost = base_vha->host;
 		fc_host = shost_to_fc_host(shost);
-		spin_lock_irqsave(shost->host_lock, flags);
+		spin_lock_irqsave(scst_host_lock(shost), flags);
 		/* We only allow support on Channel 0 !!! */
 		list_for_each_entry(vport, &fc_host->vports, peers) {
 			if ((vport->channel == 0) &&
@@ -2341,7 +2341,7 @@ size_t qla2xxx_del_vtarget(u64 port_name)
 				break;
 			}
 		}
-		spin_unlock_irqrestore(shost->host_lock, flags);
+		spin_unlock_irqrestore(scst_host_lock(shost), flags);
 		if (match)
 			break;
 	}
@@ -3142,9 +3142,9 @@ qla2x00_schedule_rport_del(struct scsi_qla_host *vha, fc_port_t *fcport,
 	rport = fcport->rport;
 	if (defer) {
 		base_vha = pci_get_drvdata(vha->hw->pdev);
-		spin_lock_irqsave(vha->host->host_lock, flags);
+		spin_lock_irqsave(scst_host_lock(vha->host), flags);
 		fcport->drport = rport;
-		spin_unlock_irqrestore(vha->host->host_lock, flags);
+		spin_unlock_irqrestore(scst_host_lock(vha->host), flags);
 		set_bit(FCPORT_UPDATE_NEEDED, &base_vha->dpc_flags);
 		qla2xxx_wake_dpc(base_vha);
 	} else {
