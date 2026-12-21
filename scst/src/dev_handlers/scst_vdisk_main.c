@@ -263,14 +263,11 @@ static void vdisk_blockio_set_write_error(struct scst_cmd *cmd, int error)
 		/* LOGICAL UNIT COMMUNICATION FAILURE */
 		scst_set_cmd_error(cmd, NOT_READY, 0x08, 0);
 		break;
-	case -ENOSPC: {
-		const struct scst_vdisk_dev *virt_dev = cmd->dev->dh_priv;
-
-		WARN_ON(!virt_dev->thin_provisioned);
+	case -ENOSPC:
+		/* A backend without discard can still run out of space. */
 		scst_set_cmd_error(cmd,
 				   SCST_LOAD_SENSE(scst_space_allocation_failed_write_protect));
 		break;
-	}
 	default:
 		scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_write_error));
 		break;
