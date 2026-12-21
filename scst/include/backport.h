@@ -2436,6 +2436,25 @@ static inline void scsi_done(struct scsi_cmnd *cmd)
 }
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
+	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
+	 defined(RHEL_MAJOR) || defined(UEK_KABI_RENAME))
+/*
+ * See also commit ec5562d3ea80 ("scsi: core: Prepare for using combined sense codes") # v7.4.
+ * See also commit 5613250b0a36 # v7.3.6.
+ * See also commit 4ea72545e85a # v6.18.65.
+ * See also commit 5680eb9606d6 # v6.12.119.
+ * UEK 8 backported the sense codes without scsi_set_sense().
+ */
+/* Both QLogic initiators call this helper outside Cppcheck's source scope. */
+/* cppcheck-suppress unusedFunction symbolName=scsi_set_sense */
+static inline void scsi_set_sense(struct scsi_cmnd *scmd, int desc, u8 key, u16 code)
+{
+	scsi_build_sense(scmd, desc, key, code >> 8, code & 0xff);
+}
+#endif
+
 /* <scsi/scsi_host.h> */
 
 /* See also commit e83b47309f73 ("scsi: core: Drop Scsi_Host.default_lock") # v7.4. */
@@ -2534,6 +2553,25 @@ static inline void *bsg_job_sense(struct bsg_job *job)
 	return SREQ_SENSE(scsi_req(blk_mq_rq_from_pdu(job)));
 #endif
 }
+#endif
+
+/* <scsi/scsi_sense.h> */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
+	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
+	 defined(RHEL_MAJOR))
+/*
+ * See also commit 72c54bd0cbb2 ("scsi: core: Define all additional sense codes and their
+ * qualifiers") # v7.4.
+ * See also commit ee61e3b14179 # v7.3.6.
+ * See also commit ff3423f59865 # v6.18.65.
+ * See also commit fa174f4a6576 # v6.12.119.
+ * See also commit eb1fdb3360f3 # UEK-6.12.0-209.119.5.
+ */
+#define LOGICAL_BLOCK_GUARD_CHECK_FAILED		0x1001
+#define LOGICAL_BLOCK_APPLICATION_TAG_CHECK_FAILED	0x1002
+#define LOGICAL_BLOCK_REFERENCE_TAG_CHECK_FAILED	0x1003
 #endif
 
 /* <scsi/scsi_transport_fc.h> */
