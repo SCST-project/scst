@@ -1,12 +1,7 @@
 {
   "scope": "sources",
   "coverage": "C checks on module and userspace translation units and the headers they include.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit",
-    "daemon", "admin", "events", "fileio", "stpgd"
-  ],
+  "coverage_set": "all",
   "checks": [
     "bugprone-branch-clone",
     "bugprone-infinite-loop",
@@ -58,6 +53,7 @@
     {
       "id": "bugprone-sizeof-expression",
       "message": "suspicious usage of 'sizeof()' on an expression of pointer type",
+      "origin": "kernel",
       "macro": "list_for_each_entry_rcu",
       "source_pattern": "list_for_each_entry_rcu\\s*\\(",
       "file": "include/linux/rculist.h",

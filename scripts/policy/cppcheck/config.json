@@ -1,22 +1,18 @@
 {
   "scope": "sources",
   "coverage": "Kernel objects and individually compiled programs with reviewed external header omissions.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit",
-    "daemon", "admin", "events", "fileio", "stpgd"
-  ],
+  "coverage_set": "all",
   "enabled": [
     "warning",
-    "style",
     "performance",
     "portability",
-    "information"
+    "style",
+    "information",
+    "missingInclude",
+    "unusedFunction"
   ],
   "inconclusive": true,
   "check_level": "exhaustive",
-  "enable_unused_functions_in_full_project": true,
   "profiles": [
     {
       "name": "kernel",

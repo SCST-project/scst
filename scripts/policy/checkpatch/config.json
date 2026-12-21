@@ -1,12 +1,9 @@
 {
   "scope": "sources",
   "coverage": "Whole tracked C sources and headers, including KUnit and userspace.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit",
-    "daemon", "admin", "events", "fileio", "stpgd"
-  ],
+  "coverage_set": "all",
+  "strict": true,
+  "max_line_length": 100,
   "version_comparisons": [
     {
       "codes": [
@@ -29,8 +26,6 @@
       "reason": "Kernel compatibility predicates compare known version constants in complete #if/#elif expressions; retain version-code-before-threshold ordering."
     }
   ],
-  "strict": true,
-  "max_line_length": 100,
   "disabled_checks": [
     {
       "id": "AVOID_BUG",

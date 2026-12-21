@@ -1,12 +1,7 @@
 {
   "scope": "sources",
   "coverage": "Clang defaults and native core and Unix checks on each compiler action.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit",
-    "daemon", "admin", "events", "fileio", "stpgd"
-  ],
+  "coverage_set": "all",
   "checkers": [
     "core",
     "unix.Malloc"

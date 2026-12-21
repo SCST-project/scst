@@ -108,14 +108,26 @@ SCST local, FCST and the userspace programs. It excludes conftests and
 generated `*.mod.c` files. The QLogic base driver is built as a dependency.
 Its sources and the alternative `qla2x00t/` tree are outside SCST's analysis
 scope. Define each whole-path pattern once under `source_groups` in
-`policy/project.json`. Each tool lists the group names it needs in
-`required_coverage` in `policy/<tool>/config.json`. Sparse and Smatch require
-eight module groups and six KUnit groups. The other five tools also require
-five userspace groups. A full scan fails if any required group has no
+`policy/project.json`. The same file defines two `coverage_sets`. Select one
+with `coverage_set` in each `policy/<tool>/config.json`. Sparse and Smatch
+use `module` for eight module groups and six KUnit groups. The other five
+tools use `all`, which also requires five userspace groups. The source
+scope selects eligible paths independently of those requirements.
+A full scan fails if any required group has no
 completed input. Use `make analyzer-policy` to inspect the resolved policies
 or `make analyzer-policy ANALYZER=cppcheck` to select one.
 Keep diagnostic exceptions specific to the source and rule, with a reason.
 The parser models in `coccinelle/` and `cppcheck/` are separate from exceptions.
+
+SCST selects checks and sets their options in each analyzer's
+`policy/<tool>/config.json`. Checkpatch uses strict mode, a 100-column
+limit and explicit `version_comparisons` for upstream and distribution
+kernels. Coccinelle skips rules that lack report mode.
+
+Cppcheck uses the exhaustive check level and reports inconclusive
+findings and missing includes. SCST lists `unusedFunction` in `enabled`
+for complete kernel and userspace profiles. Keep exceptions for
+out-of-scope consumers on individual symbols and document the caller.
 
 For kernel builds set `KDIR` to a prepared build tree with `CONFIG_KUNIT=y`
 or `m`, module build dependencies and the Linux
