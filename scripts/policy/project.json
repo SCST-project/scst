@@ -43,6 +43,17 @@
     "fileio": ["usr/fileio/*.c"],
     "stpgd": ["usr/stpgd/*.c"]
   },
+  "coverage_sets": {
+    "module": [
+      "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+      "core-kunit", "user-kunit", "vdisk-kunit", "iscsi-kunit", "iser-kunit", "qla-kunit"
+    ],
+    "all": [
+      "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
+      "core-kunit", "user-kunit", "vdisk-kunit", "iscsi-kunit", "iser-kunit", "qla-kunit",
+      "daemon", "admin", "events", "fileio", "stpgd"
+    ]
+  },
   "scopes": {
     "sources": [
       "scst/src",

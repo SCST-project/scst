@@ -1,11 +1,7 @@
 {
   "scope": "module",
   "coverage": "SCST modules and all KUnit suites selected by Kbuild.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit"
-  ],
+  "coverage_set": "module",
   "kernel_exceptions": [
     {
       "header": "include/uapi/scsi/fc/fc_els.h",

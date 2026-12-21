@@ -1,12 +1,7 @@
 {
   "scope": "sources",
   "coverage": "Kernel report rules over maintained C sources and headers, including KUnit and userspace.",
-  "required_coverage": [
-    "core", "handlers", "iscsi", "iser", "qla", "srpt", "local", "fcst",
-    "core-kunit", "user-kunit", "vdisk-kunit",
-    "iscsi-kunit", "iser-kunit", "qla-kunit",
-    "daemon", "admin", "events", "fileio", "stpgd"
-  ],
+  "coverage_set": "all",
   "skip_non_report_rules": true,
   "macro_definition_errors": {
     "enabled": true,
