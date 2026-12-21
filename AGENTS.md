@@ -40,13 +40,12 @@ user-space handlers and daemons.
 - `scst/include/scst.h` is the current target-driver and device-handler
   registration/lifecycle contract. `scst/include/scst_const.h`,
   `scst/include/scst_sgv.h`, `scst/include/scst_debug.h`, and
-  `scst/include/backport.h` are shared support interfaces. `backport.h` is the
-  common kernel-API compatibility layer used by the core and external modules;
-  its availability checks must account for upstream releases, stable-series
-  backports, and vendor kernels rather than only `LINUX_VERSION_CODE`. Changes
-  require an audit of all in-tree consumers, including every target driver and
-  device handler; do not infer callback context, command ownership, teardown
-  ordering, or API availability from an old document.
+  `scst/include/backport.h` are shared support interfaces. Before changing
+  kernel API compatibility in the core, drivers or patch generator, read
+  [Kernel backports](doc/KERNEL-BACKPORTS.md).
+  Audit all in-tree consumers, including every target driver and device
+  handler. Verify callback context, command ownership, teardown ordering
+  and API availability against current code and headers.
 - `scst/include/scst_user.h` plus `scst/src/dev_handlers/scst_user_main.c` define
   the `/dev/scst_user` ABI consumed by `usr/fileio/`.
   `scst/include/scst_event.h` plus `scst/src/scst_event.c` define the event ABI
