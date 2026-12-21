@@ -15,6 +15,29 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "scripts/policy/project.json"
 
 
+def make_environment():
+    # The operation owns a fresh job pool. Do not inherit a parent make's
+    # targets, jobserver descriptors, silent mode or command-line overrides.
+    env = os.environ.copy()
+    for name in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL"):
+        env.pop(name, None)
+    return env
+
+
+def tracked_sources(*patterns):
+    paths = subprocess.check_output(["git", "ls-files", "-z", "--", *patterns], cwd=ROOT)
+    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
+
+
+def verify_inventory(name, expected, actual):
+    wanted, found = Counter(expected), Counter(actual)
+    if not wanted and not found:
+        raise ValueError(f"Empty {name} inventory")
+    if wanted != found:
+        raise ValueError(f"Incomplete {name} inventory: missing={wanted - found}, "
+                         f"unexpected={found - wanted}")
+
+
 def context():
     release = os.environ.get("KVER", os.uname().release)
     kernel = os.environ.get("KDIR") or os.environ.get("KERNEL_BUILD")
@@ -22,17 +45,19 @@ def context():
     version = tree / "include/config/kernel.release"
     if version.is_file():
         release = version.read_text().strip()
-    return {"environment": {"KERNEL_BUILD": str(tree), "KVER": release,
+    sources = subprocess.check_output(
+        ["make", "-s", "-f", "scripts/analysis.mk", "kunit-sources"], cwd=ROOT,
+        env=make_environment(), text=True).strip().splitlines()
+    # Kbuild and the analyzer both use objects.mk, so check it independently.
+    verify_inventory("KUnit source", tracked_sources(":(glob)**/kunit/**/*.c"), sources)
+    return {"required_sources": {"kernel": sources},
+            "environment": {"KERNEL_BUILD": str(tree), "KVER": release,
                             "KUNIT_TEST": "y", "KUNIT_LABEL": "ALL"},
             "metadata": {"kernel": release}}
 
 
 def make(*args, log=None):
-    # The operation owns a fresh job pool. Do not inherit a parent make's
-    # targets, jobserver descriptors, silent mode or command-line overrides.
-    env = os.environ.copy()
-    for name in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL"):
-        env.pop(name, None)
+    env = make_environment()
     subprocess.run(["make", "--no-silent", "-j" + env["BUILD_JOBS"], *args],
                    cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
 
@@ -63,12 +88,9 @@ def check(module, *checker):
 
 
 def verify_inputs(expected, entries):
-    actual = Counter((Path(row["directory"]), Path(row["directory"], row["file"]).resolve())
-                     for row in entries)
-    wanted = Counter(expected)
-    if not wanted or actual != wanted:
-        raise ValueError(f"Incomplete compiler inventory: missing={wanted - actual}, "
-                         f"unexpected={actual - wanted}")
+    actual = ((Path(row["directory"]), Path(row["directory"], row["file"]).resolve())
+              for row in entries)
+    verify_inventory("compiler", expected, actual)
 
 
 def kernel_commands(work, log):
@@ -118,10 +140,8 @@ def userspace_commands(work, log):
     make("compile-commands-cli", f"COMPILE_COMMANDS_DIR={work}", log=log)
     entries = [json.loads(path.read_text()) for path in work.glob("*.json")]
     # usr/include/debug.c is included by each program's local debug.c.
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "iscsi-scst/usr/*.c", "usr/*/*.c",
-         ":(exclude)usr/include/debug.c"], cwd=ROOT)
-    sources = [ROOT / os.fsdecode(name) for name in tracked.split(b"\0") if name]
+    tracked = tracked_sources("iscsi-scst/usr/*.c", "usr/*/*.c", ":(exclude)usr/include/debug.c")
+    sources = [ROOT / name for name in tracked]
     verify_inputs([(source.parent, source) for source in sources], entries)
     return sorted(entries, key=lambda row: row["file"])
 
