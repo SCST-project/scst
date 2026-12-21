@@ -3067,8 +3067,7 @@ static void
 qla_trace_init(void)
 {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 6, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 87))
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 6, 0) >> 8
 	/*
 	 * See also commit d23569979ca1 ("tracing: Allow creating instances with specified system
 	 * events") # v6.8.

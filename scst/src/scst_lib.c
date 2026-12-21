@@ -8644,7 +8644,7 @@ static struct request *blk_make_request(struct request_queue *q,
 		 * blk_rq_append_bio"). That commit has been backported to
 		 * kernel v4.14.11 as 88da02868f77.
 		 */
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 11) &&	\
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0) &&	\
 	!defined(CONFIG_SUSE_KERNEL)
 		ret = blk_rq_append_bio(rq, bio);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)

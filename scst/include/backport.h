@@ -21,6 +21,14 @@
  *  GNU General Public License for more details.
  */
 
+/*
+ * ABT_KERNELS in nightly/conf/nightly.conf selects one upstream release
+ * per series. Match the series when that identifies the API. For example,
+ * Linux 4.19.222 and later all report 4.19.255 in LINUX_VERSION_CODE.
+ * Check distribution backports separately.
+ *
+ * See also commit a256aac5b700 ("stable: clamp SUBLEVEL in 4.19") # v4.19.222.
+ */
 #include <linux/version.h>
 #include <generated/utsrelease.h>
 #ifndef RHEL_RELEASE_VERSION
@@ -64,7 +72,6 @@
 #include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/timer.h>
-#include <linux/usb/quirks.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 #include <linux/writeback.h>	/* sync_page_range() */
@@ -344,9 +351,7 @@ static inline void blkdev_put_backport(struct block_device *bdev, void *holder)
 
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 6, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 23)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) &&			\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 5))
 /*
@@ -422,27 +427,20 @@ blkdev_issue_discard_backport(struct block_device *bdev, sector_t sector,
 #define blkdev_issue_discard blkdev_issue_discard_backport
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 4)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 81)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0) &&			\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 189)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 238)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 276)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 9, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 311)) &&		\
-	(!defined(RHEL_RELEASE_CODE) ||					\
-	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 0)) &&		\
+	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 9, 0) >> 8 &&	\
 	(!defined(UEK_KABI_RENAME) ||					\
 	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0))
 /*
  * See also commit 570b1cac4776 ("block: Add a helper to validate
  * the block size") # v5.16.
  * See also commit 1f124a661191 # v5.15.4.
+ * See also commit e2d865b3109c # v5.14.21.
  * See also commit 79ff56c613c1 # v5.10.81.
  * See also commit 40f282870d6c # v5.4.189.
  * See also commit 602210ebc391 # v4.19.238.
@@ -458,9 +456,7 @@ static inline int blk_validate_block_size(unsigned int bsize)
 }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 14, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 9)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 0) &&			\
 	(!defined(UEK_KABI_RENAME) ||					\
 	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 /*
@@ -483,13 +479,14 @@ static inline int bdev_validate_blocksize(struct block_device *bdev, int block_s
 
 /* <linux/byteorder/generic.h> */
 /*
- * See also f2f2efb807d3 ("byteorder: Move {cpu_to_be32, be32_to_cpu}_array()
+ * See also commit f2f2efb807d3 ("byteorder: Move {cpu_to_be32, be32_to_cpu}_array()
  * from Thunderbolt to core") # v4.15.
+ * RHEL 7 provides both helpers starting with 7.6.
  */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0) &&	\
-	(!defined(RHEL_MAJOR) ||			\
-	 RHEL_MAJOR - 0 == 7 && RHEL_MINOR - 0 < 5) &&	\
-	(!defined(UEK_KABI_RENAME) ||			\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(7, 6)) &&	\
+	(!defined(UEK_KABI_RENAME) ||				\
 	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0))
 static inline void cpu_to_be32_array(__be32 *dst, const u32 *src, size_t len)
 {
@@ -898,8 +895,7 @@ static inline long get_user_pages_backport(unsigned long start,
 					   unsigned int gup_flags,
 					   struct page **pages)
 {
-#if LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(4, 4, 0) >> 8 &&	\
-	LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 168)
+#if LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(4, 4, 0) >> 8
 	/*
 	 * See also commit 8e50b8b07f46 ("mm: replace get_user_pages() write/force
 	 * parameters with gup_flags") # v4.4.168.
@@ -975,24 +971,16 @@ static inline long pin_user_pages_backport(unsigned long start,
  * See also commit 841654961528 # RHEL 10.1.
  * See also commit 929d63667813 # RHEL 9.7.
  * See also commit 8ab7dbdc77d7 # UEK-5.15.0-325.217.3.
- * UEK 7 gained this helper together with FMODE_FSNOTIFY_HSM. Use that
- * marker to retain the fallback on older UEK updates.
  */
-#if !(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 97) ||		\
-	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 145) &&		\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0)) ||		\
-	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 178) &&		\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)) ||		\
-	(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 217) &&		\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)) ||		\
+#if !((LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0) &&		\
+	  !defined(RHEL_MAJOR)) ||					\
+	LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(6, 6, 0) >> 8 ||	\
+	LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(6, 1, 0) >> 8 ||	\
+	LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(5, 15, 0) >> 8 ||	\
 	(defined(RHEL_MAJOR) &&					\
 	 ((RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 >= 10) ||		\
 	  (RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 >= 7) ||		\
 	  (RHEL_MAJOR - 0 == 10 && RHEL_MINOR - 0 >= 1))) ||		\
-	(defined(UEK_KABI_RENAME) &&				\
-	 (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0) ||		\
-	  (LINUX_VERSION_CODE == KERNEL_VERSION(5, 15, 0) &&	\
-	   defined(FMODE_FSNOTIFY_HSM)))) ||				\
 	(defined(UTS_UBUNTU_RELEASE_ABI) &&			\
 	 LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(6, 8, 0) >> 8 &&	\
 	 UTS_UBUNTU_RELEASE_ABI - 0 >= 147 &&			\
@@ -1211,17 +1199,14 @@ static inline void *kvcalloc(size_t n, size_t size, gfp_t flags)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 54)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 210)) &&		\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(!defined(RHEL_RELEASE_CODE) ||					\
-	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 0)) &&		\
-	(!defined(UEK_KABI_RENAME) ||					\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 0))
 /*
- * See also commit a8749a35c3990 ("mm: vmalloc: introduce array allocation functions") # v5.18,
- * v5.15.54, v5.10.210.
+ * See also commit a8749a35c3990 ("mm: vmalloc: introduce array allocation functions") # v5.18.
+ * See also commit c33904fd1ef4 # v5.15.54.
+ * See also commit 95670878a612 # v5.10.210.
  */
 static inline void *vmalloc_array(size_t n, size_t size)
 {
@@ -1394,14 +1379,11 @@ static __always_inline bool __must_check __must_check_overflow(bool overflow)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 86)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 201)) &&		\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 283)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 321)) &&		\
+	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
 	 RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 < 10 ||			\
 	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 3) &&			\
@@ -1726,19 +1708,16 @@ static inline struct kmem_cache *kmem_cache_create_usercopy(const char *name,
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 39)) &&		\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 97)) &&		\
+	 defined(RHEL_MAJOR)) &&					\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 9 ||			\
 	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 9 ||			\
 	 RHEL_MAJOR - 0 == 10 && RHEL_MINOR - 0 < 3) &&			\
 	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
 	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 8, 0) >> 8 ||	\
 	 UTS_UBUNTU_RELEASE_ABI - 0 < 147 ||				\
-	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999) &&			\
-	(!defined(UEK_KABI_RENAME) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8)
+	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999)
 /*
  * See also commit e19e1b480ac7 ("add default_gfp() helper macro and use it
  * in the new *alloc_obj() helpers") # v7.0.
@@ -1752,23 +1731,11 @@ static inline struct kmem_cache *kmem_cache_create_usercopy(const char *name,
 #define __default_gfp(a, ...) a
 /* checkpatch-suppress SPACING ; __VA_OPT__(,) supplies a comma token, not a comma expression. */
 #define default_gfp(...) __default_gfp(__VA_ARGS__ __VA_OPT__(,) GFP_KERNEL)
-#endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 33)) &&		\
-	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 10 && RHEL_MINOR - 0 < 3) &&			\
-	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 8, 0) >> 8 ||	\
-	 UTS_UBUNTU_RELEASE_ABI - 0 < 147 ||				\
-	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999) &&			\
-	(!defined(UEK_KABI_RENAME) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8)
 /*
  * See also commit 2932ba8d9c99 ("slab: Introduce kmalloc_obj() and family") # v7.0.
  * See also commit 3bf5e19c804d # v6.18.33.
+ * See also commit 5023006df7eb # v6.12.97.
  * See also commit fc71b362f7c0 # Ubuntu-6.8.0-147.147.
  * See also commit 1c3065123c49 # UEK-6.12.0-206.100.2.
  */
@@ -1777,40 +1744,6 @@ static inline struct kmem_cache *kmem_cache_create_usercopy(const char *name,
 	const size_t __obj_size = size_mul(sizeof(TYPE), COUNT);	\
 	(TYPE *)KMALLOC(__obj_size, GFP);				\
 })
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 10 && RHEL_MINOR - 0 < 3)
-/*
- * See also commit 2932ba8d9c99 ("slab: Introduce kmalloc_obj() and family") # v7.0.
- * See also commit 3bf5e19c804d # v6.18.33.
- */
-#ifdef kmalloc_obj
-#undef kmalloc_obj
-#endif
-#ifdef kmalloc_objs
-#undef kmalloc_objs
-#endif
-#ifdef kzalloc_obj
-#undef kzalloc_obj
-#endif
-#ifdef kzalloc_objs
-#undef kzalloc_objs
-#endif
-#ifdef kvmalloc_obj
-#undef kvmalloc_obj
-#endif
-#ifdef kvmalloc_objs
-#undef kvmalloc_objs
-#endif
-#ifdef kvzalloc_obj
-#undef kvzalloc_obj
-#endif
-#ifdef kvzalloc_objs
-#undef kvzalloc_objs
-#endif
 
 #define kmalloc_obj(VAR_OR_TYPE, ...) \
 	__alloc_objs(kmalloc, default_gfp(__VA_ARGS__), typeof(VAR_OR_TYPE), 1)
@@ -1834,22 +1767,7 @@ static inline struct kmem_cache *kmem_cache_create_usercopy(const char *name,
 	__alloc_objs(kvzalloc, default_gfp(__VA_ARGS__), typeof(P), 1)
 #define kvzalloc_objs(P, COUNT, ...) \
 	__alloc_objs(kvzalloc, default_gfp(__VA_ARGS__), typeof(P), COUNT)
-#endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 39)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 97)) &&		\
-	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 9 ||			\
-	 RHEL_MAJOR - 0 == 10 && RHEL_MINOR - 0 < 3) &&			\
-	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 8, 0) >> 8 ||	\
-	 UTS_UBUNTU_RELEASE_ABI - 0 < 147 ||				\
-	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999) &&			\
-	(!defined(UEK_KABI_RENAME) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8)
 /*
  * See also commit e4c8b46b924e ("slab: Introduce kmalloc_flex() and family") # v7.0.
  * See also commit 2dca62902eb3 # v6.18.39.
@@ -1924,8 +1842,7 @@ static inline void __user *KERNEL_SOCKPTR(void *p)
 /* <linux/string.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 5, 0) &&	\
-	!defined(RHEL_MAJOR) &&				\
-	(!defined(UEK_KABI_RENAME) || !defined(USB_QUIRK_NO_LPM))
+	!defined(RHEL_MAJOR) && !defined(UEK_KABI_RENAME)
 /* See also commit e9d408e107db ("new helper: memdup_user_nul()") # v4.5 */
 static inline void *memdup_user_nul(const void __user *src, size_t len)
 {
@@ -1946,8 +1863,7 @@ static inline void *memdup_user_nul(const void __user *src, size_t len)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 3, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(3, 18, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 64)) &&		\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(3, 18, 0) >> 8 &&	\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(7, 7))
 /*
@@ -1998,14 +1914,11 @@ static inline ssize_t strscpy(char *dest, const char *src, size_t count)
 /* <linux/sysfs.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 9, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 260)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 224)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 179)) &&		\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 9, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 103)) &&		\
+	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(8, 5)) &&		\
 	!defined(UEK_KABI_RENAME)
@@ -2073,26 +1986,17 @@ struct t10_pi_tuple {
 
 /* <linux/timer.h> */
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 312)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) &&			\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 274)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 215)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 154)) &&		\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 1, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 84)) &&		\
+	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
 	 RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 < 9 ||			\
 	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 3) &&			\
 	(!defined(UEK_KABI_RENAME) ||					\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 17)) &&		\
-	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
-	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 UTS_UBUNTU_RELEASE_ABI - 0 < 93 ||				\
-	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999)
+	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
 /*
  * See also commit 9b13df3fb64e ("timers: Rename del_timer_sync() to
  * timer_delete_sync()") # v6.2.
@@ -2102,7 +2006,6 @@ struct t10_pi_tuple {
  * See also commit 2382f2e45c71 # v5.15.154.
  * See also commit 113d5341ee12 # v6.1.84.
  * See also Ubuntu commit 89cc650e4da5 # Ubuntu-5.15.0-93.103.
- * Ubuntu flavour ABIs >= 999 use independent version sequences.
  */
 static inline int timer_delete_sync(struct timer_list *timer)
 {
@@ -2110,19 +2013,15 @@ static inline int timer_delete_sync(struct timer_list *timer)
 }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 1, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 91)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) &&			\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 200)) &&		\
+	 defined(UEK_KABI_RENAME)) &&					\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
 	 RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 < 9 ||			\
 	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 3) &&			\
 	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
-	 ((LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	  UTS_UBUNTU_RELEASE_ABI - 0 < 93) &&				\
-	 (LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	  UTS_UBUNTU_RELEASE_ABI - 0 < 206)))
+	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
+	 UTS_UBUNTU_RELEASE_ABI - 0 < 206)
 /*
  * See also commit bb663f0f3c39 ("timers: Rename del_timer() to timer_delete()") # v6.2.
  * See also commit b086d1e82fcd # v6.1.91.
@@ -2134,19 +2033,15 @@ static inline int timer_delete(struct timer_list *timer)
 }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0) &&			\
-	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 1, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 158)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) &&			\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 200)) &&		\
+	 defined(UEK_KABI_RENAME)) &&					\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
 	 RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 < 9 ||			\
 	 RHEL_MAJOR - 0 == 9 && RHEL_MINOR - 0 < 3) &&			\
 	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
-	 ((LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 ||	\
-	  UTS_UBUNTU_RELEASE_ABI - 0 < 93) &&				\
-	 (LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	  UTS_UBUNTU_RELEASE_ABI - 0 < 206)))
+	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
+	 UTS_UBUNTU_RELEASE_ABI - 0 < 206)
 /*
  * See also commit f571faf6e443 ("timers: Provide timer_shutdown[_sync]()") # v6.2.
  * See also commit 59b82a2e0c16 # v6.1.158.
@@ -2353,23 +2248,17 @@ static inline void scsi_build_sense(struct scsi_cmnd *scmd, int desc,
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0) &&			\
-	!(LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(5, 4, 0) >> 8 &&	\
-	  LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 263)) &&		\
-	!(LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(5, 10, 0) >> 8 &&	\
-	  LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 203)) &&		\
+	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
+	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(8, 7) ||		\
-	 RHEL_RELEASE_CODE - 0 == RHEL_RELEASE_VERSION(9, 0)) &&		\
-	(!defined(UEK_KABI_RENAME) ||					\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 17) ||		\
-	 !defined(SB_I_SKIP_SYNC))
+	 RHEL_RELEASE_CODE - 0 == RHEL_RELEASE_VERSION(9, 0))
 /*
- * See also 51f3a4788928 ("scsi: core: Introduce the scsi_cmd_to_rq()
+ * See also commit 51f3a4788928 ("scsi: core: Introduce the scsi_cmd_to_rq()
  * function") # v5.15.
- * See also df0110425f42 ("scsi: core: Introduce the scsi_cmd_to_rq()
- * function") # v5.4.263.
- * See also b19fe82b4b92 ("scsi: core: Introduce the scsi_cmd_to_rq()
- * function") # v5.10.203.
+ * See also commit b19fe82b4b92 # v5.10.203.
+ * See also commit df0110425f42 # v5.4.263.
  */
 static inline struct request *scsi_cmd_to_rq(struct scsi_cmnd *scmd)
 {
@@ -2418,13 +2307,9 @@ static inline unsigned int scsi_prot_interval(struct scsi_cmnd *scmd)
 }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&			\
-	!(LINUX_VERSION_CODE >> 8 == KERNEL_VERSION(5, 15, 0) >> 8 &&	\
-	  LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 136)) &&		\
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0) &&			\
 	(!defined(RHEL_RELEASE_CODE) ||					\
-	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 1)) &&		\
-	(!defined(UEK_KABI_RENAME) ||					\
-	 LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 1))
 /*
  * See also commit 11b68e36b167 ("scsi: core: Call scsi_done directly") # v5.16.
  * See also commit d2746cdfd5e5 ("scsi: core: Rename scsi_mq_done() into scsi_done() and export

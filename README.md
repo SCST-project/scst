@@ -19,6 +19,14 @@ project includes:
 4. User space programs in the usr/ subdirectory, e.g. fileio_tgt.
 5. Various documentation in the doc/ subdirectory.
 
+## Supported kernels
+
+The [kernel matrix](nightly/conf/nightly.conf) (`ABT_KERNELS`) lists the
+exact kernel releases supported by this revision of SCST. For each upstream
+series we track one stable release, including the final release of a series
+that has reached end of life. For distribution kernels we track specific
+package builds. Other versions may work, but compatibility is not guaranteed.
+
 ## Documentation
 
 - [Building and installing SCST](INSTALL.md).
