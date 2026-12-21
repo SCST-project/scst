@@ -165,6 +165,17 @@ with all KUnit suites enabled. It creates build products without generating
 signing keys, installing or loading modules, or running tests. OSA-K
 serializes builds on `.osa-k/build.lock`.
 
+Before compiling, `build_context` runs `make -s -f scripts/analysis.mk kunit-sources`.
+The recipe combines the module paths in
+[`modules.mk`](../scst/src/kunit/modules.mk) with their test objects in
+[`objects.mk`](../scst/src/kunit/objects.mk). SCST compares the result with
+all Git-tracked C files under `kunit/` directories, including shared fixtures.
+Missing, extra or duplicate entries stop analysis before the build.
+OSA-K records the checked list in `required_sources.kernel`.
+The compiler export must include each file. Full compiler-based and
+Kbuild checks must complete every one even when the file's coverage
+group already has another completed input.
+
 SCST checks the objects visited by Kbuild with `C=2` and compares the
 source inventory with the commands read through `modules.order` and
 `.mod` files. Sparse and Smatch use Kbuild directly. A full OSA-K run
