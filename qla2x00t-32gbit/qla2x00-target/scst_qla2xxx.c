@@ -40,7 +40,6 @@
 
 #define EXCLUDED 0
 
-#include <linux/bitmap.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/types.h>
@@ -226,49 +225,15 @@ void sqa_free_cmd_map(const void *map)
 	kvfree(map);
 }
 
-#if (!QLT_USE_PERCPU_IDA && !QLT_USE_SBITMAP) || defined(SCST_KUNIT_ENABLED)
-SCST_KUNIT_VISIBLE
-unsigned long *sqa_alloc_tag_bitmap(unsigned int tag_num)
-{
-	SCST_KUNIT_REDIRECT(sqa_alloc_tag_bitmap, tag_num);
-	return kcalloc(BITS_TO_LONGS(tag_num), sizeof(unsigned long), GFP_KERNEL);
-}
-
-SCST_KUNIT_VISIBLE
-int sqa_init_tag_bitmap(unsigned long **bitmap, unsigned int tag_num)
-{
-	*bitmap = sqa_alloc_tag_bitmap(tag_num);
-	if (!*bitmap)
-		return -ENOMEM;
-	return 0;
-}
-
-SCST_KUNIT_VISIBLE
-int sqa_get_tag_bitmap(unsigned long *bitmap, unsigned int tag_num)
-{
-	for (;;) {
-		unsigned int tag = find_first_zero_bit(bitmap, tag_num);
-
-		if (tag >= tag_num)
-			return -ENOENT;
-		if (!test_and_set_bit(tag, bitmap))
-			return tag;
-	}
-}
-#endif
-
 SCST_KUNIT_VISIBLE
 int sqa_init_tag_pool(struct sqa_scst_tgt *sqa_tgt, unsigned int tag_num)
 {
 	SCST_KUNIT_REDIRECT(sqa_init_tag_pool, sqa_tgt, tag_num);
 #if QLT_USE_PERCPU_IDA
 	return percpu_ida_init(&sqa_tgt->tgt_tag_pool, tag_num);
-#elif QLT_USE_SBITMAP
+#else
 	return sbitmap_queue_init_node(&sqa_tgt->tgt_tag_pool, tag_num, -1,
 				       false, GFP_KERNEL, NUMA_NO_NODE);
-#else
-	sqa_tgt->tag_num = tag_num;
-	return sqa_init_tag_bitmap(&sqa_tgt->tgt_tag_pool, tag_num);
 #endif
 }
 
@@ -278,10 +243,8 @@ void sqa_destroy_tag_pool(struct sqa_scst_tgt *sqa_tgt)
 	SCST_KUNIT_REDIRECT(sqa_destroy_tag_pool, sqa_tgt);
 #if QLT_USE_PERCPU_IDA
 	percpu_ida_destroy(&sqa_tgt->tgt_tag_pool);
-#elif QLT_USE_SBITMAP
-	sbitmap_queue_free(&sqa_tgt->tgt_tag_pool);
 #else
-	kfree(sqa_tgt->tgt_tag_pool);
+	sbitmap_queue_free(&sqa_tgt->tgt_tag_pool);
 #endif
 }
 
@@ -474,11 +437,9 @@ static void sqa_qla2xxx_rel_cmd(struct qla_tgt_cmd *cmd)
 
 #if QLT_USE_PERCPU_IDA
 	percpu_ida_free(&sqa_tgt->tgt_tag_pool, cmd->se_cmd.map_tag);
-#elif QLT_USE_SBITMAP
+#else
 	sbitmap_queue_clear(&sqa_tgt->tgt_tag_pool, cmd->se_cmd.map_tag,
 			    cmd->se_cmd.map_cpu);
-#else
-	clear_bit(cmd->map_tag, sqa_tgt->tgt_tag_pool);
 #endif
 }
 
@@ -491,24 +452,18 @@ static struct qla_tgt_cmd *sqa_qla2xxx_get_cmd(struct fc_port *sess)
 
 #if QLT_USE_PERCPU_IDA
 	tag = percpu_ida_alloc(&sqa_tgt->tgt_tag_pool, TASK_RUNNING);
-#elif QLT_USE_SBITMAP
-	int cpu;
+#else
+	unsigned int cpu;
 
 	tag = sbitmap_queue_get(&sqa_tgt->tgt_tag_pool, &cpu);
-#else
-	tag = sqa_get_tag_bitmap(sqa_tgt->tgt_tag_pool, sqa_tgt->tag_num);
 #endif
 	if (tag < 0)
 		return NULL;
 
 	cmd = &((struct qla_tgt_cmd *)sqa_tgt->tgt_cmd_map)[tag];
 	memset(cmd, 0, sizeof(struct qla_tgt_cmd));
-#if QLT_USE_PERCPU_IDA || QLT_USE_SBITMAP
 	cmd->se_cmd.map_tag = tag;
-#else
-	cmd->map_tag = tag;
-#endif
-#if QLT_USE_SBITMAP
+#if !QLT_USE_PERCPU_IDA
 	cmd->se_cmd.map_cpu = cpu;
 #endif
 	cmd->sess = sess;
