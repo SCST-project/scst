@@ -505,6 +505,16 @@ static inline void be32_to_cpu_array(u32 *dst, const __be32 *src, size_t len)
 }
 #endif
 
+/* <linux/compiler-context-analysis.h> */
+
+/*
+ * See also commit 3269701cb256 ("compiler-context-analysis: Add infrastructure for
+ * Context Analysis with Clang") # v7.0.
+ */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
+#define __context_unsafe(comment)
+#endif
+
 /* <linux/compiler.h> */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0) && !defined(READ_ONCE)
