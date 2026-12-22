@@ -4947,12 +4947,29 @@ int scst_acg_repl_lun(struct scst_acg *acg, struct kobject *parent,
 
 	lockdep_assert_held(&scst_mutex);
 
+	/*
+	 * Check this before unlinking the old LUN, so that replacing it with
+	 * an incompatible device fails without removing it.
+	 */
+	res = scst_check_dif_compatibility(acg, dev);
+	if (res != 0)
+		goto out;
+
 	acg_dev = __scst_acg_del_lun(acg, lun, &tgt_dev_list, &del_gen_ua);
 	if (!acg_dev)
 		flags |= SCST_ADD_LUN_GEN_UA;
 	res = scst_acg_add_lun(acg, parent, dev, lun, flags, NULL);
-	if (res != 0)
-		goto out;
+	if (res != 0) {
+		if (!acg_dev)
+			goto out;
+		/*
+		 * The old LUN is already gone. Report that, and free it as a
+		 * successful replace does.
+		 */
+		scst_report_luns_changed(acg);
+		mutex_unlock(&scst_mutex);
+		goto free_old;
+	}
 
 	if (acg_dev && (flags & SCST_REPL_LUN_GEN_UA)) {
 		list_for_each_entry(tgt_dev, &dev->dev_tgt_dev_list,
@@ -4972,6 +4989,7 @@ int scst_acg_repl_lun(struct scst_acg *acg, struct kobject *parent,
 	}
 	mutex_unlock(&scst_mutex);
 
+free_old:
 	if (acg_dev && READ_ONCE(scst_async_lun_replace)) {
 		struct scst_async_repl_work *w = kzalloc_obj(*w);
 
