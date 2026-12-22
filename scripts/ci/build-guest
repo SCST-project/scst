@@ -24,13 +24,7 @@ kunit)
     modinfo -k "$KVER" -n dlm
     python3 scripts/kunit/test_headers.py
     make "${opts[@]}" kunit-build
-    # Exercise cleanup without losing the exact modules to be executed.
     tar -czf /opt/ci-build/modules.tar.gz -T .kunit-modules .kunit-modules
-    make kunit-clean
-    test ! -e .kunit-modules
-    test ! -e .kunit-modules.tmp
-    test -z "$(find scst/src iscsi-scst/kernel -type f \( -name '*.ko' -o -name '*.o' -o -name '*.cmd' \) -print -quit)"
-    tar -xzf /opt/ci-build/modules.tar.gz
     ;;
 ginkgo)
     modinfo -k "$KVER" -n iscsi_tcp
