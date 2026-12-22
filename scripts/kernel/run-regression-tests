@@ -246,10 +246,9 @@ function generate_kernel_patch {
 }
 
 function patch_and_configure_kernel {
-  local kver
-  kver="$(kernel_version "$1")"
-  local patchfile="${outputdir}/scst-$1-kernel-matching-line-numbers.patch"
-  local patchoutput="${outputdir}/patch-command-output-$1.txt"
+  local kver="${1%%^*}"
+  local patchfile="${outputdir}/scst-${kver}-kernel-matching-line-numbers.patch"
+  local patchoutput="${outputdir}/patch-command-output-${kver}.txt"
   local configureoutput="${outputdir}/configure-output.txt"
   local disable="				\
 CONFIG_BINARY_PRINTF				\
@@ -307,10 +306,11 @@ CONFIG_LTO_CLANG				\
 "
   local enable="CONFIG_UNWINDER_FRAME_POINTER"
 
-  # RHEL 9.9 and 10.3 ship without Xen PV. Their paravirt MSR helpers
+  # Match the shipped configs. The paravirt MSR helpers in these kernels
   # still use the old names and cannot compile with PARAVIRT_XXL.
   case "$1" in
-    5.14.0-*.el9_9|6.12.0-*.el10_3) disable="$disable CONFIG_XEN_PV" ;;
+    5.14.0-*.el9_9^*|6.12.0-*.el10_3^*|*^CentOS^9.10|*^CentOS^10.4)
+      disable="$disable CONFIG_XEN_PV" ;;
   esac
 
   # SCST does not need event tracing on supported kernels
@@ -321,7 +321,7 @@ CONFIG_LTO_CLANG				\
       disable="$disable CONFIG_IPV6"
   fi
   (
-    cd "${outputdir}/linux-$1" &&
+    cd "${outputdir}/linux-${kver}" &&
     if [ "${multiple_patches}" = "false" ]; then
         if ! patch -p1 -f -s <"${patchfile}" >"${patchoutput}"; then
 	    echo "Error: applying ${patchfile} failed."
@@ -583,8 +583,8 @@ do
       echo "Error: download_and_extract_kernel_tree $k failed"
       continue
   fi
-  k="${k/^*}"
   patch_and_configure_kernel "$k" || continue
+  k="${k/^*}"
   case "$k" in
       3.10.0-*)
 	  # Make the CentOS 7.x build less noisy.

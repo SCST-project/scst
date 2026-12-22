@@ -11,9 +11,7 @@ function get_srpm_urls() {
     distro="$1"
     releasever="$2"
     arch="$3"
-    set -- ${2//./ }
-    releasevermajor="$1"
-    releaseverminor="$2"
+    IFS=. read -r releasevermajor releaseverminor _ <<<"$releasever"
 
     case "$distro" in
 	"CentOS"*)
@@ -23,6 +21,10 @@ function get_srpm_urls() {
 		    echo "http://vault.centos.org/${releasever}/updates/Source/SPackages";;
 		8*)
 		    echo "http://vault.centos.org/${releasever}/BaseOS/Source/SPackages/";;
+		9.*|10.*)
+		    # Use the RHEL minor from Makefile.rhelver for patch
+		    # generation. Stream publishes packages by major only.
+		    echo "https://mirror.stream.centos.org/${releasevermajor}-stream/BaseOS/source/tree/Packages/";;
 	    esac
 	    ;;
 	"AlmaLinux")
@@ -64,9 +66,7 @@ function get_rpm_urls() {
     distro="$1"
     releasever="$2"
     arch="$3"
-    set -- ${2//./ }
-    releasevermajor="$1"
-    releaseverminor="$2"
+    IFS=. read -r releasevermajor releaseverminor _ <<<"$releasever"
 
     case "$distro" in
 	"CentOS"*)
