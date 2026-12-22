@@ -25,6 +25,19 @@ builds. The maintained
 kernel matrix is `ABT_KERNELS` in `nightly/conf/nightly.conf`; the CI subset is
 selected through `kernel/kernel-matrix` and `.github/kernel-matrix.conf`.
 
+For a CentOS Stream preview build, use the kernel RPM version and release
+followed by `^CentOS^` and the RHEL major and minor from `Makefile.rhelver`.
+For example, from the repository root run
+
+```sh
+scripts/kernel/run-regression-tests -l '5.14.0-775.el9^CentOS^9.10' '6.12.0-295.el10^CentOS^10.4'
+```
+
+Stream mirrors rotate old builds out. Keep the source RPMs in
+`$HOME/software/downloads` to repeat the checks. The RHEL minor selects
+the backports in the generated patches, so an earlier development build
+with the same minor may lack required changes.
+
 `kernel/qla2xxx.py` tracks upstream QLogic commits, compares committed Linux
 and SCST driver trees, audits residual differences with an optional kernel
 profile, and exports mail patches with SCST paths. It uses
