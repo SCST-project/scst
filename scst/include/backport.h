@@ -2360,6 +2360,19 @@ static inline void scsi_set_sense(struct scsi_cmnd *scmd, int desc, u8 key, u16 
 
 /* <scsi/scsi_host.h> */
 
+/*
+ * See also commit 0db3f51839fe ("scsi: Change the return type of the .queuecommand()
+ * callback") # v7.0.
+ * See also commit a0184b4077ad # RHEL 10.4 (6.12.0-286.el10).
+ */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4))
+#define SCST_QUEUECOMMAND_RET int
+#else
+#define SCST_QUEUECOMMAND_RET enum scsi_qc_status
+#endif
+
 /* See also commit e83b47309f73 ("scsi: core: Drop Scsi_Host.default_lock") # v7.4. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
 static inline spinlock_t *scst_host_lock(struct Scsi_Host *shost)
