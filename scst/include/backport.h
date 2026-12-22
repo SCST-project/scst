@@ -430,7 +430,10 @@ blkdev_issue_discard_backport(struct block_device *bdev, sector_t sector,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	 (defined(UTS_UBUNTU_RELEASE_ABI) &&				\
+	  (UTS_UBUNTU_RELEASE_ABI - 0 < 111 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 == 113 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 >= 999))) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 &&	\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 9, 0) >> 8 &&	\
@@ -446,6 +449,8 @@ blkdev_issue_discard_backport(struct block_device *bdev, sector_t sector,
  * See also commit 602210ebc391 # v4.19.238.
  * See also commit cb55a760a24b # v4.14.276.
  * See also commit 35076e0847b7 # v4.9.311.
+ * See also commit 1083ec10d780 # Ubuntu-5.4.0-111.125 and 112.126 only.
+ * See also commit 8419b9f44a0d # Ubuntu-5.4.0-114.128.
  */
 static inline int blk_validate_block_size(unsigned int bsize)
 {
@@ -1362,7 +1367,10 @@ static __always_inline bool __must_check __must_check_overflow(bool overflow)
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 &&	\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	 (defined(UTS_UBUNTU_RELEASE_ABI) &&				\
+	  (UTS_UBUNTU_RELEASE_ABI - 0 < 197 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 == 198 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 >= 999))) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
 	 RHEL_MAJOR - 0 == 8 && RHEL_MINOR - 0 < 10 ||			\
@@ -1376,6 +1384,8 @@ static __always_inline bool __must_check __must_check_overflow(bool overflow)
  * See also commit 2b46db3bb73d # v5.10.201.
  * See also commit 1ab137a90eea # v5.4.283.
  * See also commit 1f5cbd781779 # v4.19.321.
+ * See also commit eebe769a4f93 # Ubuntu-5.4.0-197.217 only.
+ * See also commit 7eef7457c729 # Ubuntu-5.4.0-200.220.
  */
 static __always_inline size_t __must_check size_mul(size_t factor1, size_t factor2)
 {
@@ -1933,7 +1943,9 @@ static inline ssize_t strscpy(char *dest, const char *src, size_t count)
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 14, 0) >> 8 &&	\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	 (defined(UTS_UBUNTU_RELEASE_ABI) &&				\
+	  (UTS_UBUNTU_RELEASE_ABI - 0 < 68 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 >= 999))) &&			\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(8, 5)) &&		\
 	!defined(UEK_KABI_RENAME)
@@ -1944,6 +1956,8 @@ static inline ssize_t strscpy(char *dest, const char *src, size_t count)
  * See also commit 390881843b4f # v4.14.224.
  * See also commit cb1f69d53ac8 # v4.19.179.
  * See also commit 5f4243642873 # v5.4.103.
+ * See also commit bae85f52ffd2 # Ubuntu-5.4.0-68.76.
+ * See also commit ce4a31683d50 # Ubuntu-5.4.0-69.77.
  */
 static inline __printf(2, 3)
 int sysfs_emit(char *buf, const char *fmt, ...)
@@ -2004,7 +2018,9 @@ struct t10_pi_tuple {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(4, 19, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	 (defined(UTS_UBUNTU_RELEASE_ABI) &&				\
+	  (UTS_UBUNTU_RELEASE_ABI - 0 < 189 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 >= 999))) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 15, 0) >> 8 &&	\
 	(!defined(RHEL_MAJOR) || RHEL_MAJOR - 0 < 8 ||			\
@@ -2020,6 +2036,7 @@ struct t10_pi_tuple {
  * See also commit d8166e8adb7f # v5.10.215.
  * See also commit 2382f2e45c71 # v5.15.154.
  * See also commit 113d5341ee12 # v6.1.84.
+ * See also commit 73ceb111be43 # Ubuntu-5.4.0-189.209.
  * See also Ubuntu commit 89cc650e4da5 # Ubuntu-5.15.0-93.103.
  */
 static inline int timer_delete_sync(struct timer_list *timer)
@@ -2264,7 +2281,9 @@ static inline void scsi_build_sense(struct scsi_cmnd *scmd, int desc,
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0) &&			\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 4, 0) >> 8 ||	\
-	 defined(UTS_UBUNTU_RELEASE_ABI)) &&				\
+	 (defined(UTS_UBUNTU_RELEASE_ABI) &&				\
+	  (UTS_UBUNTU_RELEASE_ABI - 0 < 173 ||				\
+	   UTS_UBUNTU_RELEASE_ABI - 0 >= 999))) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(5, 10, 0) >> 8 &&	\
 	(!defined(RHEL_RELEASE_CODE) ||					\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(8, 7) ||		\
@@ -2274,6 +2293,7 @@ static inline void scsi_build_sense(struct scsi_cmnd *scmd, int desc,
  * function") # v5.15.
  * See also commit b19fe82b4b92 # v5.10.203.
  * See also commit df0110425f42 # v5.4.263.
+ * See also commit 01b57fa035a4 # Ubuntu-5.4.0-173.191.
  */
 static inline struct request *scsi_cmd_to_rq(struct scsi_cmnd *scmd)
 {
