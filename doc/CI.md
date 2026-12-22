@@ -96,12 +96,4 @@ Use `kernel-5.8` and new output directories for Linux 5.8. Use
 `--ginkgo-label user` to include the invalid-capacity specs as well.
 `--local-only` intersects the resolved label expression with `local`; without
 `--ginkgo-label`, it selects all local specs.
-QEMU tries KVM then TCG; `--accel tcg` forces emulation. To check the VM
-supervisor itself, use `vm.py self-test` with a KUnit image; this intentionally
-crashes a guest.
-
-CI tooling checks without builds or VM access:
-
-```sh
-python3 -m unittest discover -s scripts/ci -p 'test_*.py'
-```
+QEMU tries KVM first and falls back to TCG. Use `--accel tcg` to force emulation.

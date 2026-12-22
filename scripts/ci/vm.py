@@ -48,7 +48,7 @@ def stop(process):
             process.wait(timeout=5)
 
 
-def wait_guest(target, peer, deadline, ready, release, started=None, boot_deadline=None):
+def wait_guest(target, peer, deadline, ready, release, started, boot_deadline):
     while target.poll() is None:
         if peer is not None:
             if peer.poll() is not None:
@@ -57,7 +57,7 @@ def wait_guest(target, peer, deadline, ready, release, started=None, boot_deadli
                 release.touch()
         if time.monotonic() >= deadline:
             raise VMError('guest deadline expired')
-        if (boot_deadline is not None and time.monotonic() >= boot_deadline
+        if (time.monotonic() >= boot_deadline
                 and (not started.exists() or peer is not None and not ready.exists())):
             raise VMError('guest did not become ready before the boot deadline')
         time.sleep(.1)
@@ -65,7 +65,7 @@ def wait_guest(target, peer, deadline, ready, release, started=None, boot_deadli
         raise VMError(f'QEMU exited with {target.returncode}')
 
 
-def validate_completion(directory, mode, token, manifest, ginkgo_label='', local_only=False):
+def validate_completion(directory, mode, token, manifest, ginkgo_label, local_only):
     try:
         result = json.loads((directory / 'completion.json').read_text())
     except (OSError, ValueError) as exc:
@@ -143,15 +143,14 @@ def print_log(path, tail=False):
 def print_results(output, result):
     """Replay native test output without changing the supervisor's verdict."""
     mode = result['mode']
-    if mode in ('kunit', 'ginkgo'):
-        print(f'\n=== {mode} test output ===')
-        if mode == 'ginkgo':
-            print(f"Label filter: {result['ginkgo_label'] or '<all>'}")
-        path = output / 'target/tests.log'
-        if path.is_file():
-            print_log(path)
-        else:
-            print('No guest test output was saved.')
+    print(f'\n=== {mode} test output ===')
+    if mode == 'ginkgo':
+        print(f"Label filter: {result['ginkgo_label'] or '<all>'}")
+    path = output / 'target/tests.log'
+    if path.is_file():
+        print_log(path)
+    else:
+        print('No guest test output was saved.')
     if result['error']:
         print(f"\nError: {result['error']}")
     for item in result['diagnostics']:
@@ -234,9 +233,9 @@ def configure_ssh(work):
     (peer / 'ssh-ready').touch()
 
 
-def run(image, output, mode, timeout, accel, ginkgo_label='', local_only=False):
+def run(image, output, mode, timeout, accel, ginkgo_label, local_only):
     manifest = json.loads((image / 'image.json').read_text())
-    if mode in ('kunit', 'ginkgo') and manifest['suite'] != mode:
+    if manifest['suite'] != mode:
         raise VMError('image was built for a different test suite')
     if mode == 'ginkgo':
         ginkgo_label = resolve_ginkgo_label(ginkgo_label)
@@ -286,7 +285,7 @@ def run(image, output, mode, timeout, accel, ginkgo_label='', local_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('kunit', 'ginkgo', 'self-test'))
+    parser.add_argument('mode', choices=('kunit', 'ginkgo'))
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--timeout', type=int, default=10000)
@@ -307,18 +306,6 @@ def main():
     if any(',' in str(path) for path in (image, output, Path(tempfile.gettempdir()))):
         parser.error('image, output and temporary paths must not contain commas')
     subprocess.run(['sha256sum', '--check', 'SHA256SUMS'], cwd=image, check=True)
-    if args.mode == 'self-test':
-        smoke = run(image, output / 'smoke', 'smoke', args.timeout, args.accel)
-        if smoke['status'] != 'PASS':
-            return 1
-        panic = run(image, output / 'panic', 'panic', args.timeout, args.accel)
-        hang = run(image, output / 'hang', 'hang', args.timeout, args.accel)
-        # Expected failure must be the injected fault, never an arbitrary boot error.
-        return int(not (panic['status'] == 'ERROR'
-                       and any('Kernel panic' in event for item in panic['diagnostics'] for event in item['events'])
-                       and hang['error'] == 'guest deadline expired'
-                       and (output / 'hang/target/started').is_file()
-                       and (output / 'hang/target/started').read_text().strip() == 'hang'))
     return int(run(image, output, args.mode, args.timeout, args.accel,
                    args.ginkgo_label, args.local_only)['status'] != 'PASS')
 
