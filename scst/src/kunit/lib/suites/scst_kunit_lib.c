@@ -317,7 +317,35 @@ static void scst_sg_copy_and_compare(struct kunit *test)
 	}
 }
 
+static int scst_wake_waiter(wait_queue_entry_t *wait, unsigned int mode, int flags, void *key)
+{
+	list_del_init(&wait->entry);
+	return 1;
+}
+
+static void scst_exclusive_waiters_lifo(struct kunit *test)
+{
+	DECLARE_WAIT_QUEUE_HEAD_ONSTACK(queue);
+	DEFINE_WAIT_FUNC(older, scst_wake_waiter);
+	DEFINE_WAIT_FUNC(newer, scst_wake_waiter);
+
+	/* The callbacks consume wakeups without putting the test task to sleep. */
+	prepare_to_wait_exclusive_head(&queue, &older, TASK_RUNNING);
+	prepare_to_wait_exclusive_head(&queue, &newer, TASK_RUNNING);
+
+	wake_up(&queue);
+	KUNIT_EXPECT_TRUE(test, list_empty(&newer.entry));
+	KUNIT_EXPECT_FALSE(test, list_empty(&older.entry));
+
+	wake_up(&queue);
+	KUNIT_EXPECT_TRUE(test, list_empty(&older.entry));
+
+	finish_wait(&queue, &newer);
+	finish_wait(&queue, &older);
+}
+
 static struct kunit_case scst_lib_cases[] = {
+	KUNIT_CASE(scst_exclusive_waiters_lifo),
 	KUNIT_CASE(scst_sg_copy_and_compare),
 	KUNIT_CASE(scst_lun_unaligned_encoding),
 	KUNIT_CASE(scst_cdb_trace_bounds),
