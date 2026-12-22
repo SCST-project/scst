@@ -197,17 +197,33 @@ out:
 	return res;
 }
 
-/* Returns 0, if the pid is still running, >0 if it was exited or <0 error code */
-static int wait_until_finished(pid_t pid, unsigned long deadline, int *status, int child)
+static bool timespec_before(const struct timespec *a, const struct timespec *b)
 {
+	return a->tv_sec < b->tv_sec ||
+		(a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
+}
+
+static void timespec_add_ns(struct timespec *t, long ns)
+{
+	t->tv_nsec += ns;
+	while (t->tv_nsec >= 1000000000) {
+		t->tv_nsec -= 1000000000;
+		t->tv_sec++;
+	}
+}
+
+/* Returns 0, if the pid is still running, >0 if it was exited or <0 error code */
+static int wait_until_finished(pid_t pid, unsigned long timeout, int *status, int child)
+{
+	struct timespec now, end, wake;
 	int res;
-	time_t start, end;
-	double elapsed;
 
 	TRACE_ENTRY();
 
-	time(&start);
-	do {
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += timeout;
+	while (true) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
 		res = waitpid(pid, status, WNOHANG);
 		if (res != 0) {
 			if (res < 0) {
@@ -218,10 +234,24 @@ static int wait_until_finished(pid_t pid, unsigned long deadline, int *status, i
 			}
 			break;
 		}
-		nanosleep(&(const struct timespec){ .tv_nsec = 100000000 }, NULL);
-		time(&end);
-		elapsed = difftime(end, start);
-	} while (elapsed < deadline);
+		/*
+		 * The clock was read before waitpid(), so a timeout is only
+		 * reported after a waitpid() call made at or after the
+		 * deadline.
+		 */
+		if (!timespec_before(&now, &end))
+			break;
+		/*
+		 * Sleep until an absolute time, never past the deadline, so
+		 * that time lost to scheduling does not extend the wait. An
+		 * interrupted sleep only causes an earlier poll.
+		 */
+		wake = now;
+		timespec_add_ns(&wake, 100000000);
+		if (timespec_before(&end, &wake))
+			wake = end;
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, NULL);
+	}
 
 	TRACE_EXIT_RES(res);
 	return res;
