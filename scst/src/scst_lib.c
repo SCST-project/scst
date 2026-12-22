@@ -8792,11 +8792,14 @@ static struct request *__blk_map_kern_sg(struct request_queue *q, struct scatter
 				need_new_bio = false;
 				offset = 0;
 				len -= bytes;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4))
 				page = nth_page(page, 1);
 #else
 				/*
 				 * See also commit 84efbefa26df ("mm: remove nth_page()") # v6.18.
+				 * See also commit a5ea9b929ec0 # RHEL 10.4 (6.12.0-275.el10).
 				 * Use simple pointer arithmetic for contiguous pages.
 				 */
 				page = page + 1;
