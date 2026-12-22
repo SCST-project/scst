@@ -7,7 +7,7 @@
 | `release/` | `generate-release-archive` (`make release-archive`), `build-rpm-artifacts` (`make rpm-artifacts`), `prepare-package-release`, and `update-version`. |
 | `runtime/` | `monitor-interrupt-rate`, `monitor-memory-usage`, `blockdev-perftest`, and `test-persistent-reservation`. |
 | `ci/` | CI image and guest preparation, VM execution, and associated configuration. |
-| `kunit/` | KUnit inventory, labels, runner, and tooling tests; see [the KUnit guide](../doc/KUNIT.md). |
+| `kunit/` | KUnit inventory, labels and runner. See [the KUnit guide](../doc/KUNIT.md). |
 | `policy/` | OSA-K project, analyzer choices, coverage and diagnostic policies. |
 | `coccinelle/`, `cppcheck/` | SCST parser and kernel API models. |
 | `sparse_smatch/patches/` | Smatch frontend fix for kernel headers. |

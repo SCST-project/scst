@@ -145,7 +145,7 @@ in `.github/workflows/ci.yml` and `.github/workflows/coverity.yml`.
 
 - [KUnit](doc/KUNIT.md) checks kernel functions with private fixtures and
   simulated dependencies. Its guide covers module builds, VM execution,
-  fixture cleanup and userspace checks for the runner.
+  reports and fixture cleanup.
 - [Ginkgo component tests](tests/ginkgo/README.md) exercise management,
   SCSI commands and data I/O through a configured SCST target.
   `make ginkgo-check` checks the framework only; follow the guide before

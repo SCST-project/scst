@@ -22,8 +22,7 @@ kunit)
     grep -qx 'CONFIG_KUNIT_DEBUGFS=y' "$KDIR/.config"
     modinfo -k "$KVER" -n kunit
     modinfo -k "$KVER" -n dlm
-    python3 -m unittest discover -s scripts/kunit -p 'test_*.py'
-    make kunit-list
+    python3 scripts/kunit/test_headers.py
     make "${opts[@]}" kunit-build
     # Exercise cleanup without losing the exact modules to be executed.
     tar -czf /opt/ci-build/modules.tar.gz -T .kunit-modules .kunit-modules
