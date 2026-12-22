@@ -8,7 +8,7 @@ Workflows live in [`.github/workflows`](../.github/workflows). PR checks target
 | [CI](../.github/workflows/ci.yml) | Clang build and DEB packaging | PR, push, manual |
 | [Packages](../.github/workflows/rpm.yml) | Ubuntu DEBs, RPMs and a published package snapshot | Push to master only |
 | [Regression](../.github/workflows/run_regression_tests.yaml) | Module and patched-kernel builds across the kernel matrix | PR, push |
-| [Static analyzers](../.github/workflows/analyzers.yml) | OSA-K checks, SCST code style and analyzer tests | PR, push, manual |
+| [Static analyzers](../.github/workflows/analyzers.yml) | Seven OSA-K analyzers and SCST code style | PR, push, manual |
 | [KUnit](../.github/workflows/kunit.yml) | Kernel unit tests in QEMU | PR, push, manual |
 | [Ginkgo](../.github/workflows/ginkgo.yml) | Local and TCP iSCSI component tests in QEMU | PR, push, manual |
 | [Coverity](../.github/workflows/coverity.yml) | Static analysis | Push, upstream repository only |
@@ -55,8 +55,7 @@ Every native analyzer job checks out the current `main` branch of
 [OSA-K](https://github.com/lnocturno/osa-k) and saves its commit in
 `osa-k.commit`. Checkpatch uses Linux `master`. Sparse and Smatch use
 `master` from `bvanassche/sparse` and `error27/smatch` on GitHub.
-Each run and rerun refreshes these sources. The analyzer tests exercise
-the SCST build operations and native models in a separate job.
+Each run and rerun refreshes these sources.
 
 Each analyzer must complete its full selection, cover the required groups
 and pass report verification. Check `verdict.txt` and `console.log` in the

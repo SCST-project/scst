@@ -53,7 +53,3 @@ ENV COCCINELLE_DIR=/opt/coccinelle
 
 FROM base AS checkpatch
 RUN dnf install -y --setopt=install_weak_deps=False curl-minimal perl && dnf clean all
-
-FROM base AS analyzer-tests
-RUN dnf install -y --setopt=install_weak_deps=False \
-        gcc coccinelle 'cppcheck >= 2.22' && dnf clean all

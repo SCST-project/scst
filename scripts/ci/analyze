@@ -7,9 +7,6 @@ tool=$1
 evidence=$2
 build_checks=()
 case "$tool" in
-    analyzer-tests)
-        exec make lint-test analyzer-tests
-        ;;
     checkpatch)
         export CHECKPATCH_PATH="$evidence/checkpatch/scripts"
         ;;

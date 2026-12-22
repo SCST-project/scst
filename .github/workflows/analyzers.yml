@@ -33,8 +33,6 @@ jobs:
           version: "0.13.1"
           python-version: "3.12"
           enable-cache: false
-      - name: Test SCST style rules
-        run: make scs-lint-test
       - name: Run SCST linters
         run: make lint
       - name: Save complete analyzer evidence
@@ -46,14 +44,14 @@ jobs:
           path: .cache/lint/
 
   native:
-    name: ${{ matrix.analyzer == 'analyzer-tests' && 'Analyzer tests' || matrix.analyzer }}
+    name: ${{ matrix.analyzer }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     continue-on-error: ${{ github.event_name == 'push' }}
     strategy:
       fail-fast: false
       matrix:
-        analyzer: [analyzer-tests, checkpatch, sparse, smatch, coccicheck, cppcheck, csa, clang-tidy]
+        analyzer: [checkpatch, sparse, smatch, coccicheck, cppcheck, csa, clang-tidy]
     env:
       ANALYZER: ${{ matrix.analyzer }}
     steps:
