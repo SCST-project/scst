@@ -45,6 +45,10 @@ sudo make kunit-run
 use `make scst KUNIT_TEST=y` to include tests in a core and handler build.
 KUnit is supported only by out-of-tree module builds.
 
+Before building the modules, CI runs `python3 scripts/kunit/test_headers.py`.
+It checks that private `*_test.h` headers expose no declarations in ordinary
+SCST builds, even when the kernel enables KUnit.
+
 Out-of-tree test builds keep the current SCST build mode (`2debug`, `2release`
 or `2perf`); a clean tree defaults to debug. KUnit does not change this mode.
 
@@ -223,9 +227,3 @@ waits; unfinished work must retain its state and module reference and report
 their execution requirements. Storage and transport integration belongs in
 [component tests](../tests/ginkgo/README.md); upstream QLogic initiator/HBA
 code is out of scope.
-
-Tooling checks use temporary files and mocked operations, without SCST access:
-
-```sh
-python3 -m unittest discover -s scripts/kunit -p 'test_*.py'
-```
