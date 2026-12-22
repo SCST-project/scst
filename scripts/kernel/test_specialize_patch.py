@@ -70,6 +70,35 @@ class SpecializePatchTests(unittest.TestCase):
                         for helper in ("be32_to_cpu_array", "cpu_to_be32_array"):
                             self.assertEqual(f"void {helper}(" in code, minor == 5)
 
+    def test_scsi_backports(self):
+        header = HEADER.read_text()
+        section = header[header.index("/* <scsi/scsi_cmnd.h> */"):
+                         header.index("/* <scsi/scsi_proto.h> */")]
+        section += header[header.index("/* <scsi/scsi_sense.h> */"):
+                          header.index("/* <scsi/scsi_transport_fc.h> */")]
+        probe = "SCST_QUEUECOMMAND_RET queuecommand();\nLOGICAL_BLOCK_GUARD_CHECK_FAILED\n"
+        # Kernel, vendor, queuecommand return type, fallback helper and sense code.
+        cases = [
+            ("5.14.0", ("RHEL_MAJOR=9", "RHEL_MINOR=10"), "int", True, True),
+            ("6.12.0", ("RHEL_MAJOR=10", "RHEL_MINOR=3"), "int", True, True),
+            ("6.12.0", ("RHEL_MAJOR=10", "RHEL_MINOR=4"), "enum scsi_qc_status", False, False),
+            ("6.12.0", ("UEK_KABI_RENAME=1",), "int", True, False),
+            ("6.12.123", (), "int", False, False),
+            ("7.0.14", (), "enum scsi_qc_status", True, True),
+        ]
+        for version, vendor, result, helper, code in cases:
+            defines = (*vendor, "RHEL_RELEASE_VERSION(a,b)=((a)*256+(b))")
+            if vendor and vendor[0].startswith("RHEL_MAJOR="):
+                defines += ("RHEL_RELEASE_CODE=RHEL_RELEASE_VERSION(RHEL_MAJOR,RHEL_MINOR)",)
+            for mode in MODES:
+                with self.subTest(version=version, vendor=vendor, mode=mode):
+                    for source in (section, specialize(section, mode, version, vendor)):
+                        tokens = preprocess(source + probe, version, defines)
+                        self.assertIn(result + " queuecommand();", " ".join(tokens))
+                        self.assertEqual("void scsi_set_sense(" in " ".join(tokens), helper)
+                        self.assertEqual(tokens[-1], "0x1001" if code else
+                                         "LOGICAL_BLOCK_GUARD_CHECK_FAILED")
+
     def test_slab_backports(self):
         header = HEADER.read_text()
         slab = header[header.index("/* <linux/slab.h> */"):header.index("/* <linux/sockptr.h> */")]
