@@ -5756,6 +5756,7 @@ prepare_to_wait_exclusive_head(struct wait_queue_head *wq_head,
 	} else {
 		if (list_empty(&wq_entry->entry))
 			list_add(&wq_entry->entry, &wq_head->head);
+		/* NOLINTNEXTLINE(bugprone-branch-clone) ; Kernel macro can emit identical cases. */
 		set_current_state(state);
 	}
 	spin_unlock_irqrestore(&wq_head->lock, flags);

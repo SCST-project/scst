@@ -61,18 +61,6 @@
     },
     {
       "origin": "project",
-      "file": "scst/include/scst.h",
-      "rule": "bugprone-branch-clone",
-      "message": "switch has 4 consecutive identical branches",
-      "source": [
-        "if (list_empty(&wq_entry->entry))",
-        "list_add(&wq_entry->entry, &wq_head->head);",
-        "set_current_state(state);"
-      ],
-      "reason": "set_current_state expands to configuration-dependent kernel code. The complete header is hashed for SCST_INTF_VER."
-    },
-    {
-      "origin": "project",
       "file": "usr/events/debug.c",
       "rule": "bugprone-suspicious-include",
       "message": "suspicious #include of file with '.c' extension",
