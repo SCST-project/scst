@@ -241,13 +241,3 @@ correct, buildable, or complete before its chosen base. Follow
 [CONTRIBUTING.md](../CONTRIBUTING.md) for commit checks and builds, and the
 [QLogic guidance](../qla2x00t-32gbit/AGENTS.md) for target integration and
 hardware boundaries. Export success is not build or runtime evidence.
-
-Run the tool's integration tests without Linux sources or an HBA:
-
-```sh
-python3 -m unittest discover -s scripts/kernel -p 'test_qla2xxx.py' -v
-```
-
-The tests create temporary Git repositories, including conflicts, reverts,
-mixed-path changes, and binary files. They apply generated patches only to
-those fixtures and verify metadata and resulting files.
