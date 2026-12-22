@@ -5755,7 +5755,7 @@ prepare_to_wait_exclusive_head(struct wait_queue_head *wq_head,
 		ret = -ERESTARTSYS;
 	} else {
 		if (list_empty(&wq_entry->entry))
-			__add_wait_queue(wq_head, wq_entry);
+			list_add(&wq_entry->entry, &wq_head->head);
 		set_current_state(state);
 	}
 	spin_unlock_irqrestore(&wq_head->lock, flags);
