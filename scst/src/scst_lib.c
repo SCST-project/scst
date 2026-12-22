@@ -4778,6 +4778,16 @@ static struct scst_acg_dev *__scst_acg_del_lun(struct scst_acg *acg,
 			scst_del_tgt_dev(tgt_dev);
 			mutex_unlock(&sess->tgt_dev_list_mutex);
 
+			/*
+			 * The tgt_dev is freed later, possibly after its
+			 * session. It keeps its PR registrant until then, so
+			 * that commands accepted before the unlink are still
+			 * recognised. Mark it so that PREEMPT AND ABORT and
+			 * unit attentions go to the initiator's current
+			 * mapping of the device instead.
+			 */
+			set_bit(SCST_TGT_DEV_UNLINKED, &tgt_dev->tgt_dev_flags);
+
 			list_add_tail(&tgt_dev->extra_tgt_dev_list_entry,
 				      tgt_dev_list);
 		}

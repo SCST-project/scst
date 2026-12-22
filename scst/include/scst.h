@@ -494,6 +494,9 @@ enum scst_exec_res {
 /* Cache of tgt->tgt_aen_disabled */
 #define SCST_TGT_DEV_AEN_DISABLED	6
 
+/* Set when a LUN delete or replace has unlinked the tgt_dev */
+#define SCST_TGT_DEV_UNLINKED		7
+
 /*************************************************************
  ** I/O grouping types. Changing them don't forget to change
  ** the corresponding *_STR values in scst_const.h!
