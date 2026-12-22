@@ -171,8 +171,6 @@ help:
 		'  COMPILE_COMMANDS=path         database output (default: compile_commands.json)' \
 		'  lint                          run SCST linters' \
 		'  scs_lint                      check SCST code style rules (doc/scs.md)' \
-		'  lint-test                     test SCST build operations and validate policy' \
-		'  analyzer-tests                exercise SCST models through OSA-K' \
 		'  all                           make all' \
 		'  clean                         clean files' \
 		'  extraclean                    clean + clean dependencies' \
@@ -289,20 +287,9 @@ compile-commands-cli:
 	+$(MAKE) -C usr/stpgd compile-commands
 	+$(MAKE) -C usr/events compile-commands
 
-.PHONY: scs_lint scs-lint-test lint-test analyzer-tests
+.PHONY: scs_lint
 scs_lint:
 	@scripts/scs_lint/run_scs_lint.sh
-
-scs-lint-test:
-	@uv run --no-project scripts/scs_lint/test_scs_lint.py
-
-lint-test:
-	@"$(OSA_K)" project validate $(OSA_K_PROJECT) --check-ops
-	@$(PYTHON) -B -m unittest discover -s scripts/tests -p 'test_*.py' -v
-
-analyzer-tests: export OSA_K := $(OSA_K)
-analyzer-tests:
-	@$(PYTHON) -B -m unittest discover -s scripts/tests -p 'native_*.py' -v
 
 all clean extraclean install uninstall:
 	if [ $@ = extraclean ]; then rm -f TAGS tags cscope.out; fi

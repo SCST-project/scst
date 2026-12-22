@@ -135,8 +135,6 @@ and its companion data files. From the SCST root, run
 
 Record the kernel and tool versions when they affect diagnostics.
 Use [`make lint`](scripts/README.md#scst-linters) for SCST's own linters.
-Run `make lint-test` for the project contract and `make analyzer-tests`
-for native model tests.
 
 ## Builds and tests
 

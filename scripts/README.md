@@ -12,7 +12,6 @@
 | `coccinelle/`, `cppcheck/` | SCST parser and kernel API models. |
 | `sparse_smatch/patches/` | Smatch frontend fix for kernel headers. |
 | `scs_lint/` | [SCST code style rules](../doc/scs.md) (`make scs_lint`). |
-| `tests/` | Build operation and native model fixtures. |
 
 Use Make targets from the repository root unless a component workflow says
 otherwise. Direct scripts retain their working-directory conventions:
@@ -66,8 +65,7 @@ OSA-K and `make shellcheck` run separately.
 - `scs_lint` checks [SCST code style](../doc/scs.md) in all preprocessor
   branches of tracked project C files and headers. It uses `uv`, Python 3.11+
   and Tree-sitter. Reports go to `.cache/lint/scs_lint.{log,json}`.
-  Use `scripts/scs_lint/run_scs_lint.sh path/to/file.c` for specific files
-  and `make scs-lint-test` to test the checker.
+  Use `scripts/scs_lint/run_scs_lint.sh path/to/file.c` for specific files.
 
 ## Local analysis
 
@@ -102,12 +100,6 @@ and Coccinelle rules under `$KERNEL_BUILD/scripts` or in installed kernel trees.
 See [analyzer options](https://github.com/lnocturno/osa-k/blob/main/doc/ANALYZERS.md)
 for individual files, rules and tool requirements.
 
-| Make target | Purpose |
-| --- | --- |
-| `analyzer-policy` | Show all SCST policies or select one with `ANALYZER=cppcheck`. |
-| `lint-test` | Validate project operations and run isolated build and policy tests. |
-| `analyzer-tests` | Exercise SCST's Cppcheck and Coccinelle models in temporary Git projects with a C compiler and both tools. |
-
 ### Scope and builds
 
 [scripts/policy/project.json](policy/project.json) selects tracked C files
@@ -120,7 +112,8 @@ scope. Define each whole-path pattern once under `source_groups` in
 `required_coverage` in `policy/<tool>/config.json`. Sparse and Smatch require
 eight module groups and six KUnit groups. The other five tools also require
 five userspace groups. A full scan fails if any required group has no
-completed input. Use `make analyzer-policy` to inspect the resolved policies.
+completed input. Use `make analyzer-policy` to inspect the resolved policies
+or `make analyzer-policy ANALYZER=cppcheck` to select one.
 Keep diagnostic exceptions specific to the source and rule, with a reason.
 The parser models in `coccinelle/` and `cppcheck/` are separate from exceptions.
 
