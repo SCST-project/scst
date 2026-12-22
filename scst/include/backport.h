@@ -2339,12 +2339,15 @@ static inline void scsi_done(struct scsi_cmnd *cmd)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
-	 defined(RHEL_MAJOR) || defined(UEK_KABI_RENAME))
+	 (defined(RHEL_RELEASE_CODE) &&					\
+	  RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4)) ||	\
+	 defined(UEK_KABI_RENAME))
 /*
  * See also commit ec5562d3ea80 ("scsi: core: Prepare for using combined sense codes") # v7.4.
  * See also commit 5613250b0a36 # v7.3.6.
  * See also commit 4ea72545e85a # v6.18.65.
  * See also commit 5680eb9606d6 # v6.12.119.
+ * See also commit 8a2587a2194e # RHEL 10.4 (6.12.0-286.el10).
  * UEK 8 backported the sense codes without scsi_set_sense().
  */
 /* Both QLogic initiators call this helper outside Cppcheck's source scope. */
@@ -2455,13 +2458,15 @@ static inline void *bsg_job_sense(struct bsg_job *job)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
-	 defined(RHEL_MAJOR))
+	 (defined(RHEL_RELEASE_CODE) &&					\
+	  RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4)))
 /*
  * See also commit 72c54bd0cbb2 ("scsi: core: Define all additional sense codes and their
  * qualifiers") # v7.4.
  * See also commit ee61e3b14179 # v7.3.6.
  * See also commit ff3423f59865 # v6.18.65.
  * See also commit fa174f4a6576 # v6.12.119.
+ * See also commit 7778bbff1b76 # RHEL 10.4 (6.12.0-286.el10).
  * See also commit eb1fdb3360f3 # UEK-6.12.0-209.119.5.
  */
 #define ASC_ID_CRC_OR_ECC_ERROR				0x10
