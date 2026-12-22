@@ -5134,8 +5134,11 @@ static int scst_create_latency_attrs(struct scst_session *sess)
 		goto out;
 
 	res = sysfs_create_files(sess->lat_kobj, scst_sess_lat_attr);
-	if (res < 0)
-		goto out;
+	if (res < 0) {
+		kobject_del(sess->lat_kobj);
+		kobject_put(sess->lat_kobj);
+		sess->lat_kobj = NULL;
+	}
 
 out:
 	return res;
@@ -5188,12 +5191,17 @@ int scst_sess_sysfs_create(struct scst_session *sess)
 
 	res = kobject_init_and_add(&sess->sess_kobj, &scst_session_ktype, sess->tgt->tgt_sess_kobj,
 				   "%s", name);
+	/*
+	 * Even if adding failed, the kobject holds a reference that
+	 * scst_sess_sysfs_del() must drop. It does so outside scst_mutex and
+	 * waits for the release, since a sysfs work item may still hold a
+	 * reference.
+	 */
+	sess->sess_kobj_ready = 1;
 	if (res != 0) {
 		PRINT_ERROR("Can't add session %s to sysfs", name);
 		goto out;
 	}
-
-	sess->sess_kobj_ready = 1;
 
 	if (sess->tgt->tgtt->close_session) {
 		res = sysfs_create_file(&sess->sess_kobj,
@@ -5239,9 +5247,8 @@ out:
 	return res;
 
 out_del:
+	/* Remove the name now; scst_sess_sysfs_del() drops the reference. */
 	kobject_del(&sess->sess_kobj);
-	kobject_put(&sess->sess_kobj);
-	sess->sess_kobj_ready = 0;
 	goto out;
 }
 
@@ -5264,8 +5271,12 @@ void scst_sess_sysfs_del(struct scst_session *sess)
 
 	sess->sess_kobj_release_cmpl = &c;
 
-	scst_remove_latency_attrs(sess);
-	kobject_del(&sess->sess_kobj);
+	/* NULL if a failed scst_sess_sysfs_create() did not create it */
+	if (sess->lat_kobj)
+		scst_remove_latency_attrs(sess);
+	/* A failed scst_sess_sysfs_create() has already removed it */
+	if (sess->sess_kobj.state_in_sysfs)
+		kobject_del(&sess->sess_kobj);
 
 	SCST_KOBJECT_PUT_AND_WAIT(&sess->sess_kobj, "session", &c,
 				  &scst_sess_dep_map);
