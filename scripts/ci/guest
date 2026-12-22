@@ -35,9 +35,6 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off
 export GOCACHE=/opt/go-cache GOMODCACHE=/opt/go-mod
 case "$mode" in
-smoke) exit 0 ;;
-panic) echo c > /proc/sysrq-trigger; exit 1 ;;
-hang) sleep infinity ;;
 kunit)
     make kunit-run KUNIT_ARGS='--timeout 120 --output /ci/reports/kunit' \
         2>&1 | tee /ci/reports/tests.log
