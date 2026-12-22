@@ -2358,6 +2358,10 @@ static inline void scsi_done(struct scsi_cmnd *cmd)
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
+	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
+	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 8, 0) >> 8 ||	\
+	 UTS_UBUNTU_RELEASE_ABI - 0 < 158 ||				\
+	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999) &&				\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
 	 (defined(RHEL_RELEASE_CODE) &&					\
 	  RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4)) ||	\
@@ -2367,6 +2371,8 @@ static inline void scsi_done(struct scsi_cmnd *cmd)
  * See also commit 5613250b0a36 # v7.3.6.
  * See also commit 4ea72545e85a # v6.18.65.
  * See also commit 5680eb9606d6 # v6.12.119.
+ * See also commit 7b97a215e350 # Ubuntu-6.8.0-158.158.
+ * See also commit 1b82a5542b20 # Ubuntu-6.8.0-163.163.
  * See also commit 8a2587a2194e # RHEL 10.4 (6.12.0-286.el10).
  * UEK 8 backported the sense codes without scsi_set_sense().
  */
@@ -2490,6 +2496,10 @@ static inline void *bsg_job_sense(struct bsg_job *job)
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0) &&			\
 	LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 18, 0) >> 8 &&	\
+	(!defined(UTS_UBUNTU_RELEASE_ABI) ||				\
+	 LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 8, 0) >> 8 ||	\
+	 UTS_UBUNTU_RELEASE_ABI - 0 < 158 ||				\
+	 UTS_UBUNTU_RELEASE_ABI - 0 >= 999) &&				\
 	(LINUX_VERSION_CODE >> 8 != KERNEL_VERSION(6, 12, 0) >> 8 ||	\
 	 (defined(RHEL_RELEASE_CODE) &&					\
 	  RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(10, 4)))
@@ -2499,6 +2509,8 @@ static inline void *bsg_job_sense(struct bsg_job *job)
  * See also commit ee61e3b14179 # v7.3.6.
  * See also commit ff3423f59865 # v6.18.65.
  * See also commit fa174f4a6576 # v6.12.119.
+ * See also commit 2ee685ed6c41 # Ubuntu-6.8.0-158.158.
+ * See also commit b9ada6395c05 # Ubuntu-6.8.0-163.163.
  * See also commit 7778bbff1b76 # RHEL 10.4 (6.12.0-286.el10).
  * See also commit eb1fdb3360f3 # UEK-6.12.0-209.119.5.
  */
