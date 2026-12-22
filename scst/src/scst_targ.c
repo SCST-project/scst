@@ -5629,11 +5629,11 @@ static int scst_abort_task_set(struct scst_mgmt_cmd *mcmd)
 			    (unsigned long)orig_pr_cmd->tgt_dev) {
 				/* PR cmd received on the faulted I_T nexus */
 				if (orig_pr_cmd->queue_type == SCST_CMD_QUEUE_ACA)
-					scst_clear_aca(tgt_dev, (tgt_dev != orig_pr_cmd->tgt_dev));
+					scst_clear_aca(tgt_dev, tgt_dev->sess != orig_pr_cmd->sess);
 			} else {
 				/* PR cmd received on a non-faulted I_T nexus */
 				if (orig_pr_cmd->queue_type != SCST_CMD_QUEUE_ACA)
-					scst_clear_aca(tgt_dev, (tgt_dev != orig_pr_cmd->tgt_dev));
+					scst_clear_aca(tgt_dev, tgt_dev->sess != orig_pr_cmd->sess);
 			}
 		}
 

@@ -507,11 +507,48 @@ static void scst_pr_remove_registrants(struct scst_device *dev)
 		scst_pr_remove_registrant(dev, reg);
 }
 
+/*
+ * Must be called under dev_pr_mutex.
+ *
+ * Return the tgt_dev to abort commands or queue unit attentions through for
+ * @reg. That is reg->tgt_dev, unless a LUN delete or replace has unlinked it:
+ * the registration stays with the unlinked tgt_dev until it is freed, so that
+ * commands accepted before the unlink still find it. In that case return a
+ * tgt_dev of the same I_T nexus still linked to @dev, such as one mapped again
+ * in the same session, or NULL if there is none. If there are several, the
+ * first is returned. Holding dev_pr_mutex keeps the returned tgt_dev from
+ * being freed, since scst_free_tgt_dev() takes it, and its session too while
+ * the tgt_dev stays linked.
+ */
+static struct scst_tgt_dev *scst_pr_reg_active_tgt_dev(struct scst_device *dev,
+						       struct scst_dev_registrant *reg)
+{
+	struct scst_tgt_dev *t, *res = NULL;
+
+	scst_assert_pr_mutex_held(dev);
+
+	if (!test_bit(SCST_TGT_DEV_UNLINKED, &reg->tgt_dev->tgt_dev_flags))
+		return reg->tgt_dev;
+
+	spin_lock_bh(&dev->dev_lock);
+	list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
+		if (t->sess->tgt->rel_tgt_id == reg->rel_tgt_id &&
+		    tid_equal(t->sess->transport_id, reg->transport_id)) {
+			res = t;
+			break;
+		}
+	}
+	spin_unlock_bh(&dev->dev_lock);
+
+	return res;
+}
+
 /* Must be called under dev_pr_mutex */
 void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *reg,
 			 int key, int asc, int ascq)
 {
 	static u8 ua[SCST_STANDARD_SENSE_LEN];
+	struct scst_tgt_dev *tgt_dev = NULL;
 
 	TRACE_ENTRY();
 
@@ -519,12 +556,18 @@ void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *re
 
 	scst_set_sense(ua, sizeof(ua), dev->d_sense, key, asc, ascq);
 
+	if (reg->tgt_dev) {
+		tgt_dev = scst_pr_reg_active_tgt_dev(dev, reg);
+		if (!tgt_dev)
+			tgt_dev = reg->tgt_dev;
+	}
+
 	TRACE_PR("Queueing UA [%x %x %x]: registrant %s/%d (%p), tgt_dev %p, key %016llx",
 		 ua[2], ua[12], ua[13], debug_transport_id_to_initiator_name(reg->transport_id),
-		 reg->rel_tgt_id, reg, reg->tgt_dev, be64_to_cpu(reg->key));
+		 reg->rel_tgt_id, reg, tgt_dev, be64_to_cpu(reg->key));
 
-	if (reg->tgt_dev)
-		scst_check_set_UA(reg->tgt_dev, ua, sizeof(ua), 0);
+	if (tgt_dev)
+		scst_check_set_UA(tgt_dev, ua, sizeof(ua), 0);
 	else
 		dev->cl_ops->pr_reg_queue_rem_ua(dev, reg, key, asc, ascq);
 
@@ -554,6 +597,7 @@ static void scst_pr_send_ua_all(struct scst_device *dev,
 static void scst_pr_abort_reg(struct scst_device *dev, struct scst_cmd *pr_cmd,
 			      struct scst_dev_registrant *reg)
 {
+	struct scst_tgt_dev *tgt_dev;
 	struct scst_session *sess;
 	__be64 packed_lun;
 	int rc;
@@ -569,14 +613,58 @@ static void scst_pr_abort_reg(struct scst_device *dev, struct scst_cmd *pr_cmd,
 		goto out;
 	}
 
-	sess = reg->tgt_dev->sess;
+	/*
+	 * The abort below is sent by LUN number. For a tgt_dev that a LUN delete
+	 * or replace has unlinked, that number no longer names it: it would find
+	 * no LUN, or abort this initiator's commands on the replacement device.
+	 * Send it through the initiator's current mapping of this device
+	 * instead, or skip it if there is none. The flag is set without
+	 * dev_pr_mutex, so this narrows the window for reaching a session being
+	 * unregistered through an unlinked tgt_dev rather than closing it.
+	 */
+	tgt_dev = scst_pr_reg_active_tgt_dev(dev, reg);
+	if (tgt_dev != reg->tgt_dev) {
+		int cmds = atomic_read(&reg->tgt_dev->tgt_dev_cmd_count);
+
+		/*
+		 * Neither way aborts the commands still running on the
+		 * unlinked tgt_dev: they are left to drain. Don't let the PR
+		 * command report success while they may still run, but don't
+		 * count the PR command itself if it arrived through that
+		 * tgt_dev. New commands no longer find it, though one whose
+		 * lookup started just before the unlink can still be counted
+		 * after this, so this narrows the gap rather than closing it.
+		 * Commands that have completed but not yet been responded to
+		 * are counted too, which errs on the side of failing.
+		 */
+		if (reg->tgt_dev == pr_cmd->tgt_dev)
+			cmds--;
+		if (cmds > 0) {
+			TRACE_PR("Registrant %s/%d (%p, key 0x%016llx): %d cmds on unlinked %p",
+				 debug_transport_id_to_initiator_name(reg->transport_id),
+				 reg->rel_tgt_id, reg, be64_to_cpu(reg->key), cmds, reg->tgt_dev);
+			WRITE_ONCE(pr_cmd->pr_abort_counter->pr_abort_failed, true);
+		}
+	}
+	if (!tgt_dev) {
+		TRACE_PR("Registrant %s/%d (%p, key 0x%016llx): tgt_dev %p unlinked, not aborting",
+			 debug_transport_id_to_initiator_name(reg->transport_id),
+			 reg->rel_tgt_id, reg, be64_to_cpu(reg->key), reg->tgt_dev);
+		goto out;
+	}
+	if (tgt_dev != reg->tgt_dev)
+		TRACE_PR("Registrant %s/%d (%p, key 0x%016llx): tgt_dev %p unlinked, using %p",
+			 debug_transport_id_to_initiator_name(reg->transport_id),
+			 reg->rel_tgt_id, reg, be64_to_cpu(reg->key), reg->tgt_dev, tgt_dev);
+
+	sess = tgt_dev->sess;
 
 	TRACE_PR("Aborting %d commands for %s/%d (reg %p, key 0x%016llx, tgt_dev %p, sess %p)",
-		 atomic_read(&reg->tgt_dev->tgt_dev_cmd_count),
+		 atomic_read(&tgt_dev->tgt_dev_cmd_count),
 		 debug_transport_id_to_initiator_name(reg->transport_id),
-		 reg->rel_tgt_id, reg, be64_to_cpu(reg->key), reg->tgt_dev, sess);
+		 reg->rel_tgt_id, reg, be64_to_cpu(reg->key), tgt_dev, sess);
 
-	packed_lun = scst_pack_lun(reg->tgt_dev->lun, sess->acg->addr_method);
+	packed_lun = scst_pack_lun(tgt_dev->lun, sess->acg->addr_method);
 
 	rc = scst_rx_mgmt_fn_lun(sess, SCST_PR_ABORT_ALL, &packed_lun, sizeof(packed_lun),
 				 SCST_NON_ATOMIC, pr_cmd);
@@ -588,7 +676,13 @@ static void scst_pr_abort_reg(struct scst_device *dev, struct scst_cmd *pr_cmd,
 		goto out;
 	}
 
-	if (reg->tgt_dev != pr_cmd->tgt_dev && !dev->tas) {
+	/*
+	 * Compare registrations rather than tgt_devs: the abort may have gone
+	 * through the issuer's current mapping rather than the one its PR
+	 * command arrived on, and the issuer gets no UA for its own
+	 * registration.
+	 */
+	if (reg != pr_cmd->tgt_dev->registrant && !dev->tas) {
 		u8 sense_buffer[SCST_STANDARD_SENSE_LEN];
 		int sl;
 
@@ -605,7 +699,7 @@ static void scst_pr_abort_reg(struct scst_device *dev, struct scst_cmd *pr_cmd,
 		 * executed in parallel, you can't control exact order of UA
 		 * delivery anyway.
 		 */
-		scst_check_set_UA(reg->tgt_dev, sense_buffer, sl, 0);
+		scst_check_set_UA(tgt_dev, sense_buffer, sl, 0);
 	}
 
 out:
