@@ -868,6 +868,38 @@ out:
 	return res;
 }
 
+/*
+ * Undo what scst_emit_stpg_event() set up: the external block on the other
+ * devices of the device group and the group's STPG transport ID. STPG
+ * commands are processed one at a time (see scst_global_stpg_list), so
+ * everything found here belongs to the STPG that is completing. Walk all
+ * devices and groups instead of the group of the device that received the
+ * STPG: that device may have left its group, or been unregistered, while the
+ * event was pending, and the other devices would then stay blocked.
+ */
+static void __scst_stpg_release(void)
+{
+	struct scst_device *dev;
+	struct scst_dev_group *dg;
+
+	lockdep_assert_held(&scst_mutex); /* scst_dev_list */
+	lockdep_assert_held(&scst_dg_mutex);
+
+	list_for_each_entry(dev, &scst_dev_list, dev_list_entry) {
+		if (dev->stpg_ext_blocked) {
+			TRACE_DBG("STPG: ext unblocking dev %s",
+				  dev->virt_name);
+			scst_ext_unblock_dev(dev, true);
+			dev->stpg_ext_blocked = 0;
+		}
+	}
+
+	list_for_each_entry(dg, &scst_dev_group_list, entry) {
+		kfree(dg->stpg_transport_id);
+		dg->stpg_transport_id = NULL;
+	}
+}
+
 static void scst_event_stpg_notify_fn(struct scst_event *event,
 				      void *priv, int status)
 {
@@ -876,7 +908,6 @@ static void scst_event_stpg_notify_fn(struct scst_event *event,
 	struct scst_event_stpg_payload *p =
 		(struct scst_event_stpg_payload *)event->payload;
 	struct scst_event_stpg_descr *d;
-	struct scst_dg_dev *dgd;
 	int i;
 
 	TRACE_ENTRY();
@@ -887,24 +918,14 @@ static void scst_event_stpg_notify_fn(struct scst_event *event,
 	mutex_lock(&scst_mutex);
 	mutex_lock(&scst_dg_mutex);
 
+	__scst_stpg_release();
+
 	dg = __lookup_dg_by_dev(cmd->dev);
 	if (!dg) {
 		PRINT_ERROR("STPG: unable to find DG for device %s",
 			    cmd->dev->virt_name);
 		goto out_fail;
 	}
-
-	list_for_each_entry(dgd, &dg->dev_list, entry) {
-		if (dgd->dev->stpg_ext_blocked) {
-			TRACE_DBG("STPG: ext unblocking dev %s",
-				  dgd->dev->virt_name);
-			scst_ext_unblock_dev(dgd->dev, true);
-			dgd->dev->stpg_ext_blocked = 0;
-		}
-	}
-
-	kfree(dg->stpg_transport_id);
-	dg->stpg_transport_id = NULL;
 
 	if (status != 0) {
 		PRINT_ERROR("on_stpg script for device group %s failed with status %d",
@@ -1302,6 +1323,8 @@ static void scst_release_dg(struct kobject *kobj)
 	const struct scst_dev_group *dg;
 
 	dg = container_of(kobj, struct scst_dev_group, kobj);
+	/* Set if the group was removed while an STPG was pending. */
+	kfree(dg->stpg_transport_id);
 	kfree(dg->name);
 	kfree(dg);
 }
