@@ -175,6 +175,17 @@ static int invoke_stpg(const uint8_t *device_name,
 	} else if (c_pid < 0) {
 		res = -errno;
 		PRINT_ERROR("fork() failed: %d (%s)", res, strerror(-res));
+	} else {
+		/*
+		 * Also set the child's process group here, so that it exists
+		 * before the caller can killpg() it, whichever process runs
+		 * first. EACCES means that the child has already called
+		 * execve(), so it has set the group itself, and ESRCH that it
+		 * has already exited.
+		 */
+		if (setpgid(c_pid, c_pid) < 0 && errno != EACCES && errno != ESRCH)
+			PRINT_ERROR("setpgid for pid %d failed: %d (%s)", c_pid,
+				    -errno, strerror(errno));
 	}
 
 	*out_pid = c_pid;
