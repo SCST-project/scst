@@ -53,9 +53,11 @@ the `master-rpm` prerelease snapshot.
 
 Every native analyzer job checks out the current `main` branch of
 [OSA-K](https://github.com/lnocturno/osa-k) and saves its commit in
-`osa-k.commit`. Checkpatch uses Linux `master`. Sparse and Smatch use
-`master` from `bvanassche/sparse` and `error27/smatch` on GitHub.
-Each run and rerun refreshes these sources.
+`osa-k.commit`. Each rerun refreshes OSA-K. Its commit identifies the
+bundled Checkpatch script and dictionaries. To repeat a Checkpatch run
+locally, use the SCST commit from the job and the OSA-K commit from the
+`checkpatch-evidence` artifact. Sparse and Smatch still refresh `master`
+from `bvanassche/sparse` and `error27/smatch` on GitHub on each run.
 
 Each analyzer must complete its full selection, cover the required groups
 and pass report verification. Check `verdict.txt` and `console.log` in the

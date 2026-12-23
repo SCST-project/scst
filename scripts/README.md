@@ -81,14 +81,11 @@ OSA-K and `make shellcheck` run separately.
 Use the current `main` branch of [OSA-K](https://github.com/lnocturno/osa-k).
 Install [the dependencies for your analyzers](https://github.com/lnocturno/osa-k/blob/main/doc/INSTALLATION.md),
 including Git and Python 3.14+ with `compression.zstd`. From the SCST root,
-fetch Checkpatch from Linux `master` as CI does and check the full source scope.
+run the bundled Checkpatch on the full source scope as CI does.
 
 ```sh
 git clone --depth 1 --branch main https://github.com/lnocturno/osa-k.git ../osa-k
 export OSA_K="$PWD/../osa-k/osa-k"
-snapshot=$(mktemp -d)/checkpatch
-"$OSA_K" fetch checkpatch --revision master --output "$snapshot"
-export CHECKPATCH_PATH="$snapshot/scripts"
 "$OSA_K" run checkpatch --config-dir scripts/policy --project scst --require-coverage --audit
 ```
 
@@ -103,9 +100,9 @@ export COCCINELLE_DIR=/path/to/linux/scripts/coccinelle
 "$OSA_K" run all --config-dir scripts/policy --project scst --require-coverage --audit
 ```
 
-`KDIR` selects the kernel tree for SCST builds. OSA-K looks for Checkpatch
-and Coccinelle rules under `$KERNEL_BUILD/scripts` or in installed kernel trees.
-`CHECKPATCH_PATH` and `COCCINELLE_DIR` override that search.
+`KDIR` selects the kernel tree for SCST builds. OSA-K looks for
+Coccinelle rules under `$KERNEL_BUILD/scripts` or in installed kernel trees.
+Set `COCCINELLE_DIR` to override that search.
 See [analyzer options](https://github.com/lnocturno/osa-k/blob/main/doc/ANALYZERS.md)
 for individual files, rules and tool requirements.
 
@@ -199,8 +196,10 @@ The [Static analyzers workflow](../.github/workflows/analyzers.yml) checks
 out SCST and OSA-K `main` side by side for each native job. It records
 the kit commit in `evidence/osa-k.commit` and runs [ci/analyze](ci/analyze)
 offline in the [analyzer image](ci/analyzers.Dockerfile). To reproduce a job,
-use the workflow's build and run commands from the parent of both
-checkouts with the same analyzer name and a fresh evidence directory.
+check out its SCST revision and the OSA-K revision in the artifact's
+`osa-k.commit`. For Checkpatch this also selects the Linux script and
+dictionaries. Run the workflow's build and run commands from the parent
+of both checkouts with the same analyzer name and a fresh evidence directory.
 
 Each native check requires positive coverage and saves an audited run.
 The runner verifies the whole selection, both Git commits, clean worktrees
