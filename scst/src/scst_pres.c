@@ -37,6 +37,7 @@
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
 #include <linux/namei.h>
+#include <linux/moduleparam.h>
 #ifndef INSIDE_KERNEL_TREE
 #include <linux/version.h>
 #endif
@@ -614,6 +615,17 @@ out:
 	TRACE_EXIT();
 }
 
+/*
+ * Keep persistent reservation state on disk even for initiators that register
+ * without APTPL. Some initiators (e.g. Windows Failover Clustering) leave APTPL
+ * clear, so a restart or failover of the target drops every registration and
+ * reservation. The APTPL bit reported by REPORT CAPABILITIES is not changed.
+ */
+static bool scst_pr_always_persist;
+module_param_named(pr_always_persist, scst_pr_always_persist, bool, 0644);
+MODULE_PARM_DESC(pr_always_persist,
+		 "Persist PR state whatever APTPL says (default: false)");
+
 /* Called under scst_mutex */
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
@@ -822,10 +834,52 @@ static void scst_pr_remove_device_files(struct scst_device *dev)
 	TRACE_EXIT();
 }
 
+/*
+ * Return the APTPL byte of the PR file @file_name, or a negative error code if
+ * the file is missing or does not start with a valid signature and version. A
+ * save writes the signature last, so an interrupted save reads as invalid.
+ */
+static int scst_pr_file_aptpl(const char *file_name)
+{
+	struct file *file;
+	u8 hdr[2 * sizeof(uint64_t) + 1];
+	loff_t pos = 0;
+	int res = -EINVAL;
+
+	file = scst_filp_open(file_name, O_RDONLY, 0);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+
+	if (kernel_read(file, hdr, sizeof(hdr), &pos) == sizeof(hdr) &&
+	    get_unaligned((uint64_t *)&hdr[0]) == SCST_PR_FILE_SIGN &&
+	    get_unaligned((uint64_t *)&hdr[sizeof(uint64_t)]) ==
+	    SCST_PR_FILE_VERSION)
+		res = hdr[2 * sizeof(uint64_t)] ? 1 : 0;
+
+	filp_close(file, NULL);
+	return res;
+}
+
+/*
+ * Remove @file_name and report it if it is still there. scst_remove_file()
+ * reports only the lookup, not whether the unlink succeeded.
+ */
+static void scst_pr_remove_file_checked(const char *file_name)
+{
+	struct path path;
+
+	scst_remove_file(file_name);
+	if (scst_kern_path(file_name, 0, &path) == 0) {
+		path_put(&path);
+		PRINT_CRIT_ERROR("Unable to remove PR file '%s'", file_name);
+	}
+}
+
 /* Must be called under dev_pr_mutex */
 void scst_pr_sync_device_file(struct scst_device *dev)
 {
-	int res = 0;
+	int res = 0, err, prev_aptpl;
+	bool involved = false;
 	struct file *file;
 	loff_t pos = 0;
 	u64 sign;
@@ -837,19 +891,38 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 
 	scst_assert_pr_mutex_held(dev);
 
-	if (dev->pr_aptpl == 0 || list_empty(&dev->dev_registrants_list)) {
+	if ((dev->pr_aptpl == 0 && !READ_ONCE(scst_pr_always_persist)) ||
+	    list_empty(&dev->dev_registrants_list)) {
 		scst_pr_remove_device_files(dev);
 		goto out;
 	}
 
-	scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
+	/*
+	 * Back up the current file before replacing it, unless it is missing or
+	 * invalid, for example left by an interrupted save. The backup may then
+	 * be the only usable copy, so keep it until the new file is on disk.
+	 */
+	prev_aptpl = scst_pr_file_aptpl(dev->pr_file_name);
+
+	/*
+	 * Whether this update involves a state that is kept only because of
+	 * pr_always_persist: the new one, the one it replaces or, when the current
+	 * file is unusable, the backup that a device creation would restore. An
+	 * update between states saved with APTPL set behaves as without the
+	 * option.
+	 */
+	involved = dev->pr_aptpl == 0 || prev_aptpl == 0 ||
+		   (prev_aptpl < 0 && scst_pr_file_aptpl(dev->pr_file_name1) == 0);
+
+	if (prev_aptpl >= 0)
+		scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
 
 	file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file)) {
 		res = PTR_ERR(file);
 		PRINT_ERROR("Unable to (re)create PR file '%s' - error %d",
 			    dev->pr_file_name, res);
-		goto out;
+		goto out_failed;
 	}
 
 	TRACE_PR("Updating pr file '%s'", dev->pr_file_name);
@@ -946,6 +1019,22 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 
 	filp_close(file, NULL);
 
+	/*
+	 * The backup now holds the previous state, which falling back to it would
+	 * restore, for example a holder that has since released or moved its
+	 * reservation. Without the option that is the backup's purpose. When the
+	 * option is involved, make the backup match the new state instead, and
+	 * remove it if that fails.
+	 */
+	if (involved) {
+		err = scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
+		if (err != 0) {
+			PRINT_ERROR("Unable to update the PR backup file '%s' - error %d",
+				    dev->pr_file_name1, err);
+			scst_pr_remove_file_checked(dev->pr_file_name1);
+		}
+	}
+
 out:
 	if (res != 0) {
 		PRINT_CRIT_ERROR("Unable to save persistent information (device %s)",
@@ -976,6 +1065,18 @@ write_error_close:
 		else
 			TRACE_PR("Unable to lookup '%s' - error %d",
 				 dev->pr_file_name, rc);
+	}
+
+out_failed:
+	/*
+	 * Without pr_always_persist a state with APTPL clear is not saved, and
+	 * saving it removes both files. If an update that involves such a state
+	 * fails, do not leave a file that the next device creation would restore
+	 * instead.
+	 */
+	if (involved) {
+		scst_pr_remove_file_checked(dev->pr_file_name);
+		scst_pr_remove_file_checked(dev->pr_file_name1);
 	}
 	goto out;
 }
@@ -2683,6 +2784,8 @@ ssize_t scst_pr_state_show(struct scst_device *dev, char *buf, size_t buf_size)
 	pos += scnprintf(buf + pos, buf_size - pos, "version 1\n");
 	pos += scnprintf(buf + pos, buf_size - pos, "generation %u\n",
 			 dev->pr_generation);
+	pos += scnprintf(buf + pos, buf_size - pos, "aptpl %u\n",
+			 (unsigned int)dev->pr_aptpl);
 
 	if (dev->pr_is_set)
 		pos += scnprintf(buf + pos, buf_size - pos,
@@ -2729,8 +2832,8 @@ EXPORT_SYMBOL(scst_pr_state_show);
 int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 {
 	int res = 0;
-	unsigned int version = 0, generation = 0;
-	bool has_reservation = false;
+	unsigned int version = 0, generation = 0, aptpl = 0;
+	bool has_reservation = false, has_aptpl = false;
 	u8 pr_type = 0, pr_scope = 0;
 	struct scst_dev_registrant *holder_reg = NULL;
 	char *kbuf, *p, *line;
@@ -2777,6 +2880,17 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 
 		if (sscanf(line, "generation %u", &generation) == 1)
 			continue;
+
+		if (sscanf(line, "aptpl %u", &aptpl) == 1) {
+			if (aptpl > 1) {
+				PRINT_ERROR("%s: pr_state: invalid aptpl %u",
+					    dev->virt_name, aptpl);
+				res = -EINVAL;
+				goto out_unlock;
+			}
+			has_aptpl = true;
+			continue;
+		}
 
 		if (sscanf(line, "reservation %hhx %hhx",
 			   &pr_type, &pr_scope) == 2) {
@@ -2857,6 +2971,20 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 
 		scst_pr_set_holder(dev, is_all_reg ? NULL : holder_reg,
 				   pr_scope, pr_type);
+	}
+
+	/*
+	 * The state files may hold a state saved before this import, by this
+	 * node or by the node it takes over from, which the next device creation
+	 * would restore. When the text carries the APTPL bit, restore it and
+	 * reconcile the files with the imported state, whether or not
+	 * pr_always_persist is set; an empty state removes both files. A text
+	 * without it, from an older version, leaves the bit and the files as they
+	 * were. In cluster mode the DLM code keeps the bit and the files in step.
+	 */
+	if (has_aptpl && dev->cl_ops == &scst_no_dlm_cl_ops) {
+		dev->pr_aptpl = aptpl;
+		scst_pr_sync_device_file(dev);
 	}
 
 out_unlock:
