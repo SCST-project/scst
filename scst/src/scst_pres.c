@@ -581,12 +581,10 @@ static void scst_pr_abort_reg(struct scst_device *dev, struct scst_cmd *pr_cmd,
 	rc = scst_rx_mgmt_fn_lun(sess, SCST_PR_ABORT_ALL, &packed_lun, sizeof(packed_lun),
 				 SCST_NON_ATOMIC, pr_cmd);
 	if (rc != 0) {
-		/*
-		 * There's nothing more we can do here... Hopefully, it would
-		 * never happen.
-		 */
+		/* Nothing was aborted, so don't report success. */
 		PRINT_ERROR("SCST_PR_ABORT_ALL failed %d (sess %p)",
 			    rc, sess);
+		WRITE_ONCE(pr_cmd->pr_abort_counter->pr_abort_failed, true);
 		goto out;
 	}
 

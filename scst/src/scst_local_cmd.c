@@ -996,6 +996,21 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 	if (cmd->status == SAM_STAT_GOOD)
 		scst_pr_sync_device_file(dev);
 
+	/*
+	 * An abort that could not be run, e.g. because its LUN was deleted or
+	 * now maps another device before the task management thread looked
+	 * it up, leaves that initiator's commands running. Don't report
+	 * success. The preemption itself has taken effect and has been saved
+	 * above, so only the status changes. The PR command's own count on
+	 * pr_abort_pending_cnt keeps the counter allocated until it is done.
+	 */
+	if (action == PR_PREEMPT_AND_ABORT && cmd->pr_abort_counter &&
+	    READ_ONCE(cmd->pr_abort_counter->pr_abort_failed)) {
+		PRINT_ERROR("PREEMPT AND ABORT on dev %s: an abort could not be run",
+			    dev->virt_name);
+		scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_internal_failure));
+	}
+
 	/* sync file may change status */
 	if (cmd->devt->pr_cmds_notifications && cmd->status == SAM_STAT_GOOD)
 		res = SCST_EXEC_NOT_COMPLETED;

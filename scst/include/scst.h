@@ -2002,6 +2002,12 @@ struct scst_pr_abort_all_pending_mgmt_cmds_counter {
 	 */
 	atomic_t pr_aborting_cnt;
 	struct completion pr_aborting_cmpl;
+
+	/*
+	 * Set when an abort could not be run, so the commands it should have
+	 * aborted were never accounted for. Read once pr_aborting_cmpl is done.
+	 */
+	bool pr_abort_failed;
 };
 
 /*
