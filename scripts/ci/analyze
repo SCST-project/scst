@@ -7,9 +7,6 @@ tool=$1
 evidence=$2
 build_checks=()
 case "$tool" in
-    checkpatch)
-        export CHECKPATCH_PATH="$evidence/checkpatch/scripts"
-        ;;
     cppcheck|csa|clang-tidy)
         build_checks=(--expect-build KUNIT_TEST=y --expect-build KUNIT_LABEL=ALL)
         ;;
