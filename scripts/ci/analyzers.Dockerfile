@@ -52,4 +52,4 @@ COPY --from=kernel-files /usr/local/share/scst-ci/coccinelle-rules-source.txt /u
 ENV COCCINELLE_DIR=/opt/coccinelle
 
 FROM base AS checkpatch
-RUN dnf install -y --setopt=install_weak_deps=False curl-minimal perl && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False perl perl-JSON-PP && dnf clean all

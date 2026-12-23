@@ -75,15 +75,6 @@ jobs:
           docker build -f scst/scripts/ci/analyzers.Dockerfile --target "$ANALYZER" \
             --build-arg "ANALYZER_REFRESH=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -t scst-analyzers:local scst 2>&1 | tee evidence/image.log
-      - name: Fetch Checkpatch from current Linux master
-        if: matrix.analyzer == 'checkpatch'
-        run: |
-          docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
-            --user "$(id -u):$(id -g)" --env HOME=/tmp \
-            --mount "type=bind,src=$PWD/osa-k,dst=/opt/osa-k,readonly" \
-            --mount "type=bind,src=$PWD/evidence,dst=/evidence" scst-analyzers:local \
-            /opt/osa-k/osa-k fetch checkpatch --revision master --output /evidence/checkpatch \
-            2>&1 | tee evidence/fetch.log
       - name: Run ${{ matrix.analyzer }}
         run: |
           docker run --rm --init --network=none --cap-drop=ALL \
