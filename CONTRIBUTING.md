@@ -125,9 +125,10 @@ conform enforce --commit-msg-file <message-file>
 
 ### Analyzer tooling
 
-Set up a [local OSA-K checkout](scripts/README.md#local-analysis) and point
-`CHECKPATCH_PATH` at the Linux `scripts/` directory containing `checkpatch.pl`
-and its companion data files. From the SCST root, run
+Set up a [local OSA-K checkout](scripts/README.md#local-analysis).
+It includes Checkpatch and its data files. To reproduce a CI result,
+check out the OSA-K commit recorded in the job's `osa-k.commit` artifact.
+From the SCST root, run
 
 ```sh
 "$OSA_K" run checkpatch --config-dir scripts/policy --project scst --require-coverage --audit
