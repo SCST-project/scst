@@ -48,6 +48,9 @@ func ReadSelection(directory string) ([]Selection, error) {
 // Validate every selected group before starting the first live suite. An
 // optional iSCSI section is harmless when only local specs are selected.
 func ValidateSelection(cfg testcfg.Config, selected []Selection) error {
+	if cfg.SCST == testcfg.SCSTInstalled && os.Getenv("SCST_TEST_BUILD") == "1" {
+		return fmt.Errorf("ginkgo-test-build builds the checkout and cannot be used with scst installed")
+	}
 	if !cfg.DisposableHost {
 		return fmt.Errorf("disposable_host must be true: tests create exports and change SCST configuration")
 	}
