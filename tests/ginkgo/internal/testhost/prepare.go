@@ -234,6 +234,54 @@ func inspectInstalled(command func(time.Duration, ...string) (string, error), ti
 			fmt.Fprintf(progress, "Note: %s vermagic %s differs from running kernel %s\n", m.name, fields[0], release)
 		}
 	}
+	// Inspect every plan before replacing the current stack. Even a
+	// selected transport must wait for its own probe and parameters.
+	allowed := make(map[string]bool)
+	for _, m := range modules {
+		plan, err := command(timeout, "modprobe", "--show-depends", "--", m.name)
+		if err != nil {
+			return err
+		}
+		allowed[m.name] = true
+		if err := checkModulePlan(m.name, plan, allowed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkModulePlan(requested, plan string, allowed map[string]bool) error {
+	found := false
+	for line := range strings.SplitSeq(plan, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "builtin" {
+			continue
+		}
+		// In particular, an arbitrary install command can load modules
+		// that do not appear in the dependency list.
+		if len(fields) < 2 || fields[0] != "insmod" || !filepath.IsAbs(fields[1]) {
+			return fmt.Errorf("cannot verify modprobe plan for %s: %q", requested, line)
+		}
+		// kmod reports file names, including .ko.xz and .ko.zst.
+		base, ext, _ := strings.Cut(filepath.Base(fields[1]), ".")
+		if !moduleName.MatchString(base) || ext != "ko" && !strings.HasPrefix(ext, "ko.") {
+			return fmt.Errorf("invalid module path in plan for %s: %q", requested, fields[1])
+		}
+		name := strings.ReplaceAll(base, "-", "_")
+		if name == requested {
+			found = true
+		}
+		if allowed[name] {
+			continue
+		}
+		if strings.HasPrefix(name, "scst_") || strings.HasSuffix(name, "_scst") ||
+			name == "fcst" || name == "ib_srpt" || name == "qla2x00tgt" {
+			return fmt.Errorf("modprobe %s would also load unexpected SCST module %s", requested, name)
+		}
+	}
+	if !found {
+		return fmt.Errorf("modprobe plan does not insert %s", requested)
+	}
 	return nil
 }
 
