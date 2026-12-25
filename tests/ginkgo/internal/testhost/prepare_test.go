@@ -101,6 +101,11 @@ func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admi
 			delete(h.modules, args[1])
 		}
 	case "modprobe":
+		if args[1] == "--show-depends" {
+			name := strings.ReplaceAll(args[3], "_", "-")
+			r.Stdout = "insmod /lib/modules/6.12-test/extra/" + name + ".ko.xz\n"
+			break
+		}
 		name := args[2]
 		if args[1] == "--first-time" {
 			name = args[3]
@@ -462,6 +467,9 @@ func TestLoadInstalledModules(t *testing.T) {
 			for _, name := range []string{"scst", "scst_vdisk", "scst_user", "scst_local"} {
 				want = append(want, []string{"modinfo", "-n", name}, []string{"modinfo", "-F", "vermagic", name})
 			}
+			for _, name := range []string{"scst", "scst_vdisk", "scst_user", "scst_local"} {
+				want = append(want, []string{"modprobe", "--show-depends", "--", name})
+			}
 			want = append(want, []string{"lsmod"},
 				[]string{"mkdir", "-p", "--", "/var/lib/scst/pr", "/var/lib/scst/dif_tags", "/var/lib/scst/vdev_mode_pages"})
 			wantChecks := 0
@@ -560,7 +568,7 @@ func TestInstalledISCSIProfile(t *testing.T) {
 	var loads [][]string
 	queries := 0
 	for _, args := range h.calls {
-		if args[0] == "modprobe" {
+		if args[0] == "modprobe" && args[1] != "--show-depends" {
 			loads = append(loads, args)
 		}
 		if strings.Join(args, " ") == "modinfo -n iscsi_scst" {
