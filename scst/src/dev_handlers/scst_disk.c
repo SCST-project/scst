@@ -254,6 +254,14 @@ static void disk_capture_pr_state(struct scst_device *dev)
 	len = scst_pr_state_show(dev, buf, PAGE_SIZE);
 	mutex_unlock(&dev->dev_pr_mutex);
 
+	if (len < 0) {
+		PRINT_ERROR("%s: failed to capture PR state (%zd), leaving %s unchanged",
+			    dev->virt_name, len, path);
+		kfree(buf);
+		kfree(path);
+		return;
+	}
+
 	priv->pr_dump_path = path;
 	priv->pr_dump_buf = buf;
 	priv->pr_dump_len = len;
