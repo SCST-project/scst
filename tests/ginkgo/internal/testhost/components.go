@@ -50,8 +50,8 @@ func resolveComponents(cfg testcfg.Config, sourceDir string,
 	}
 	c := Components{
 		Installed:   true,
-		ISCSIDaemon: findProgram(cfg.ISCSIDaemon, "iscsi-scstd", iscsiDaemonDirs, exists, lookPath),
-		FileioTgt:   findProgram(cfg.FileioTgt, "fileio_tgt", fileioTgtDirs, exists, lookPath),
+		ISCSIDaemon: findProgram(cfg.ISCSIDaemon, "iscsi-scstd", iscsiDaemonDirs, lookPath),
+		FileioTgt:   findProgram(cfg.FileioTgt, "fileio_tgt", fileioTgtDirs, lookPath),
 	}
 	for _, dir := range includeDirs {
 		if exists(filepath.Join(dir, "scst_user.h")) {
@@ -65,8 +65,7 @@ func resolveComponents(cfg testcfg.Config, sourceDir string,
 // findProgram keeps a configured path as it is, so that a wrong path fails
 // when the program is started. A configured bare name is only searched on
 // PATH.
-func findProgram(configured, name string, dirs []string,
-	exists func(string) bool, lookPath func(string) (string, error)) string {
+func findProgram(configured, name string, dirs []string, lookPath func(string) (string, error)) string {
 	if strings.ContainsRune(configured, '/') {
 		return configured
 	}
@@ -80,7 +79,7 @@ func findProgram(configured, name string, dirs []string,
 		return path
 	}
 	for _, dir := range dirs {
-		if path := filepath.Join(dir, name); exists(path) {
+		if path, err := lookPath(filepath.Join(dir, name)); err == nil {
 			return path
 		}
 	}
