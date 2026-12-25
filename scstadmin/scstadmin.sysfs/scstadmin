@@ -285,12 +285,13 @@ my $_CONT_ON_ERR_;
 
 my %CURRENT;
 
-$SIG{INT}  = \&commitSuicide;
-$SIG{TERM} = \&commitSuicide;
-
 use vars qw($Version);
 
-&main();
+unless (caller) {
+	$SIG{INT}  = \&commitSuicide;
+	$SIG{TERM} = \&commitSuicide;
+	&main();
+}
 
 sub getArgs {
 	my $applyConfig;
@@ -839,7 +840,11 @@ sub main {
 	# We need to run as root
 	if ( $> ) {die("This program must run as root.\n");}
 
-	my $args = getArgs();
+	exit runCommand(getArgs());
+}
+
+sub runCommand {
+	my $args = shift;
 
 	my $applyConfig			= $args->{applyConfig};
 	my $clearConfig			= $args->{clearConfig};
@@ -941,7 +946,7 @@ sub main {
 	$SCST = new SCST::SCST($_DEBUG_);
 
 	my $rc = readWorkingConfig($force);
-	exit $rc if ($rc);
+	return $rc if ($rc);
 
 	my $all_good;
 
@@ -1064,7 +1069,23 @@ sub main {
 		defined($setDeviceAttr) && do {
 			last if (prompt());
 			print "\n-> Making requested changes.\n";
-			my $changes = setDeviceAttributes($setDeviceAttr, $attributes, TRUE);
+			my $changes = 0;
+			# A snapshot is an explicit operation, never a scalar config entry.
+			if (exists $attributes->{pr_state}) {
+				my $snapshot = delete $attributes->{pr_state};
+				if (exists $attributes->{pr_file_name}) {
+					# Changing the file reloads the device's PR state.
+					delete $attributes->{pr_file_name};
+					print "Set pr_file_name separately before restoring pr_state.\n";
+					$rc = SCST::SCST::SCST_C_DEV_BAD_ATTRIBUTES();
+				} else {
+					$rc = $SCST->restorePrState($setDeviceAttr, $snapshot);
+				}
+				last SWITCH if $rc && !$_CONT_ON_ERR_;
+				$changes++ unless $rc;
+			}
+			$changes += setDeviceAttributes($setDeviceAttr, $attributes, TRUE)
+			  if keys %$attributes;
 			print "\t-> Done, $changes change(s) made.\n";
 			last SWITCH;
 		};
@@ -1346,7 +1367,7 @@ sub main {
 
 		if (!$all_good) {
 			print "No valid operations specified.\n";
-			exit 1;
+			return 1;
 		}
 	}
 
@@ -1354,7 +1375,7 @@ sub main {
 
 	print "\nAll done.\n";
 
-	exit $rc;
+	return $rc;
 }
 
 sub readWorkingConfig {
@@ -5990,6 +6011,8 @@ sub commitSuicide {
 	print "\n\nAborting immediately.\n";
 	exit 1;
 }
+
+1;
 
 # Local Variables:
 # mode: perl
