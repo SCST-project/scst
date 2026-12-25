@@ -361,6 +361,28 @@ Module scst supports the following parameters:
    this release logic. If memory allocation fails, replacement falls back to
    synchronous cleanup. Disabled by default.
 
+ - pr_always_persist - if enabled, the persistent reservation state of a
+   device is saved to its pr_file_name file even if the registrations were
+   made without the APTPL bit set. Without it that state is saved only while
+   the last registration set APTPL, so an initiator that registers without
+   APTPL, such as Windows Failover Clustering, loses all of its
+   registrations and reservations whenever the target restarts or fails
+   over to another node that shares the state files. A saved file is
+   restored when the device is created whether the option is set or not,
+   as an APTPL file is; delete the files to discard the state. When an
+   update involves a state kept only because of this option, the backup
+   file is made to match the new state once it is on disk, or removed if
+   that fails, and if the update itself fails both files are removed, as
+   they would not exist without the option. Updates between states saved
+   with APTPL set are not affected. Setting the
+   option does not save registrations that already exist: the state is
+   written at the next successful PERSISTENT RESERVE OUT. Set it before the
+   initiators register on the active node and before the devices are
+   created on the node that takes over. REPORT CAPABILITIES still reports
+   the APTPL value the initiator asked for. This differs from SPC-4, which
+   allows a target to drop such registrations at power loss. Disabled by
+   default.
+
 
 SCST sysfs interface
 --------------------
@@ -577,7 +599,10 @@ SCST dev handlers can have the following common entries:
    Reservation state (registrants, active reservation, generation
    counter).  On read, serialises the state to a text format.  On write,
    restores state into the device; this should be done before the device
-   starts serving I/O.
+   starts serving I/O.  The text includes the device's APTPL bit. When the
+   restored text has it and the device is not in cluster mode, the bit is
+   restored too and the state files are made to match the restored state.
+   Text from an older version, without it, leaves both unchanged.
 
  - type - SCSI type of this device
 
@@ -1545,7 +1570,9 @@ Persistent Reservations
 -----------------------
 
 SCST implements Persistent Reservations with full set of capabilities,
-including "Persistence Through Power Loss".
+including "Persistence Through Power Loss". By default the data of a device
+are saved only while the last registration set APTPL; the pr_always_persist
+module parameter saves them whatever APTPL says.
 
 The "Persistence Through Power Loss" data are saved in /var/lib/scst/pr
 with files with names the same as the names of the corresponding
