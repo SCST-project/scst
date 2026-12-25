@@ -1716,16 +1716,16 @@ static void scst_dlm_free_rem_ua(struct scst_dlm_rem_ua *ua)
 }
 
 /*
- * scst_dlm_pr_reg_queue_rem_ua - queue a remote unit attention for transmition to the remote node
+ * scst_dlm_pr_reg_queue_rem_ua - queue a remote unit attention for transmission to the remote node
  */
 static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 					 struct scst_dev_registrant *reg,
 					 int key, int asc, int ascq)
 {
 	struct scst_dlm_rem_ua *ua = NULL;
-	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 
 	TRACE_ENTRY();
+	lockdep_assert_pr_write_lock_held(dev);
 
 	ua = scst_dlm_alloc_rem_ua();
 	if (!ua) {
@@ -1737,13 +1737,8 @@ static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 	ua->asc = asc;
 	ua->ascq = ascq;
 
-	/*
-	 * Lock to ensure we are not currently doing a scst_copy_to_dlm or
-	 * scst_copy_from_dlm.
-	 */
-	mutex_lock(&pr_dlm->ls_mutex);
+	/* Both DLM copy paths access this list under dev_pr_mutex. */
 	list_add_tail(&ua->rem_ua_list_entry, &reg->pending_rem_ua_list);
-	mutex_unlock(&pr_dlm->ls_mutex);
 
 	TRACE_EXIT();
 }
