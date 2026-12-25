@@ -318,22 +318,28 @@ static void scst_pr_find_registrants_list_key(struct scst_device *dev, __be64 ke
 	TRACE_EXIT();
 }
 
+static struct scst_dev_registrant *scst_pr_lookup_reg(const struct list_head *regs,
+						      const u8 *transport_id, u16 rel_tgt_id)
+{
+	struct scst_dev_registrant *reg;
+
+	list_for_each_entry(reg, regs, dev_registrants_list_entry) {
+		if (reg->rel_tgt_id == rel_tgt_id && tid_equal(reg->transport_id, transport_id))
+			return reg;
+	}
+	return NULL;
+}
+
 /* dev_pr_mutex must be locked */
 struct scst_dev_registrant *scst_pr_find_reg(struct scst_device *dev, const u8 *transport_id,
 					     const u16 rel_tgt_id)
 {
-	struct scst_dev_registrant *reg, *res = NULL;
+	struct scst_dev_registrant *res;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
-
-	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
-		if (reg->rel_tgt_id == rel_tgt_id && tid_equal(reg->transport_id, transport_id)) {
-			res = reg;
-			break;
-		}
-	}
+	res = scst_pr_lookup_reg(&dev->dev_registrants_list, transport_id, rel_tgt_id);
 
 	TRACE_EXIT_HRES(res);
 	return res;
@@ -379,6 +385,76 @@ void scst_pr_clear_holder(struct scst_device *dev)
 	TRACE_EXIT();
 }
 
+static struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id,
+							    __be64 key, gfp_t gfp_flags)
+{
+	struct scst_dev_registrant *reg;
+
+	reg = kzalloc_obj(*reg, gfp_flags);
+	if (!reg) {
+		PRINT_ERROR("Unable to allocate registration record");
+		return NULL;
+	}
+
+	reg->transport_id = kmalloc(tid_len, gfp_flags);
+	if (!reg->transport_id) {
+		PRINT_ERROR("Unable to allocate initiator port transport id");
+		kfree(reg);
+		return NULL;
+	}
+
+	reg->rel_tgt_id = rel_tgt_id;
+	reg->key = key;
+	return reg;
+}
+
+static void scst_pr_free_registrant(struct scst_dev_registrant *reg)
+{
+	kfree(reg->transport_id);
+	kfree(reg);
+}
+
+/* Must be called under dev_pr_mutex with a fully populated registrant. */
+static void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
+				    bool dev_lock_locked)
+{
+	struct scst_tgt_dev *t;
+
+	scst_assert_pr_mutex_held(dev);
+	dev->cl_ops->pr_init_reg(dev, reg);
+
+	/*
+	 * We can't use scst_mutex here, because of the circular
+	 * locking dependency with dev_pr_mutex.
+	 */
+#if !defined(__CHECKER__)
+	if (!dev_lock_locked)
+		spin_lock_bh(&dev->dev_lock);
+#endif
+	list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
+		if (tid_equal(t->sess->transport_id, reg->transport_id) &&
+		    t->sess->tgt->rel_tgt_id == reg->rel_tgt_id && !t->registrant) {
+			/*
+			 * We must assign here, because t can die
+			 * immediately after we release dev_lock.
+			 */
+			TRACE_PR("Found tgt_dev %p", t);
+			reg->tgt_dev = t;
+			t->registrant = reg;
+			break;
+		}
+	}
+#if !defined(__CHECKER__)
+	if (!dev_lock_locked)
+		spin_unlock_bh(&dev->dev_lock);
+#endif
+
+	list_add_tail(&reg->dev_registrants_list_entry, &dev->dev_registrants_list);
+
+	TRACE_PR("Reg %p registered (dev %s, tgt_dev %p)",
+		 reg, dev->virt_name, reg->tgt_dev);
+}
+
 /* Must be called under dev_pr_mutex */
 struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   const u8 *transport_id,
@@ -386,7 +462,7 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   bool dev_lock_locked)
 {
 	struct scst_dev_registrant *reg;
-	struct scst_tgt_dev *t;
+	u32 tid_len;
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
 	TRACE_ENTRY();
@@ -413,62 +489,17 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 		goto out;
 	}
 
-	reg = kzalloc_obj(*reg, gfp_flags);
-	if (!reg) {
-		PRINT_ERROR("Unable to allocate registration record");
+	tid_len = scst_tid_size(transport_id);
+	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
+	if (!reg)
 		goto out;
-	}
 
-	dev->cl_ops->pr_init_reg(dev, reg);
-
-	reg->transport_id = kmemdup(transport_id, scst_tid_size(transport_id), gfp_flags);
-	if (!reg->transport_id) {
-		PRINT_ERROR("Unable to allocate initiator port transport id");
-		goto out_free;
-	}
-
-	reg->rel_tgt_id = rel_tgt_id;
-	reg->key = key;
-
-	/*
-	 * We can't use scst_mutex here, because of the circular
-	 * locking dependency with dev_pr_mutex.
-	 */
-#if !defined(__CHECKER__)
-	if (!dev_lock_locked)
-		spin_lock_bh(&dev->dev_lock);
-#endif
-	list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
-		if (tid_equal(t->sess->transport_id, transport_id) &&
-		    t->sess->tgt->rel_tgt_id == rel_tgt_id && !t->registrant) {
-			/*
-			 * We must assign here, because t can die
-			 * immediately after we release dev_lock.
-			 */
-			TRACE_PR("Found tgt_dev %p", t);
-			reg->tgt_dev = t;
-			t->registrant = reg;
-			break;
-		}
-	}
-#if !defined(__CHECKER__)
-	if (!dev_lock_locked)
-		spin_unlock_bh(&dev->dev_lock);
-#endif
-
-	list_add_tail(&reg->dev_registrants_list_entry, &dev->dev_registrants_list);
-
-	TRACE_PR("Reg %p registered (dev %s, tgt_dev %p)",
-		 reg, dev->virt_name, reg->tgt_dev);
+	memcpy(reg->transport_id, transport_id, tid_len);
+	scst_pr_link_registrant(dev, reg, dev_lock_locked);
 
 out:
 	TRACE_EXIT_HRES(reg);
 	return reg;
-
-out_free:
-	kfree(reg);
-	reg = NULL;
-	goto out;
 }
 
 /* Must be called under dev_pr_mutex */
@@ -492,8 +523,7 @@ void scst_pr_remove_registrant(struct scst_device *dev, struct scst_dev_registra
 	if (reg->tgt_dev)
 		reg->tgt_dev->registrant = NULL;
 
-	kfree(reg->transport_id);
-	kfree(reg);
+	scst_pr_free_registrant(reg);
 
 	TRACE_EXIT();
 }
