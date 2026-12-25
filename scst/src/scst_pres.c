@@ -900,6 +900,14 @@ out:
 	return res;
 }
 
+static void scst_pr_remove_file(const char *name)
+{
+	int res = scst_remove_file(name);
+
+	if (res && res != -ENOENT)
+		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
+}
+
 static void scst_pr_remove_device_files(struct scst_device *dev)
 {
 	TRACE_ENTRY();
@@ -907,9 +915,9 @@ static void scst_pr_remove_device_files(struct scst_device *dev)
 	scst_assert_pr_mutex_held(dev);
 
 	if (dev->pr_file_name)
-		scst_remove_file(dev->pr_file_name);
+		scst_pr_remove_file(dev->pr_file_name);
 	if (dev->pr_file_name1)
-		scst_remove_file(dev->pr_file_name1);
+		scst_pr_remove_file(dev->pr_file_name1);
 
 	TRACE_EXIT();
 }
@@ -1058,17 +1066,7 @@ write_error:
 write_error_close:
 	filp_close(file, NULL);
 
-	{
-		struct path path;
-		int rc;
-
-		rc = scst_kern_path(dev->pr_file_name, 0, &path);
-		if (!rc)
-			scst_vfs_unlink_and_put(&path);
-		else
-			TRACE_PR("Unable to lookup '%s' - error %d",
-				 dev->pr_file_name, rc);
-	}
+	scst_pr_remove_file(dev->pr_file_name);
 	goto out;
 }
 

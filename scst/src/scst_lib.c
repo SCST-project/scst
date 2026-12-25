@@ -15747,20 +15747,28 @@ out_unlock:
 
 /* Abstract vfs_unlink() for different kernel versions (as possible) */
 
-void scst_vfs_unlink_and_put(struct path *path)
+static int scst_unlink_and_put(struct path *path)
 {
+	int res;
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
-	vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
+	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
-	vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
-		   NULL);
+	res = vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
+			 NULL);
 #else
-	vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
-		   NULL);
+	res = vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
+			 NULL);
 #endif
 	path_put(path);
+	return res;
+}
+
+void scst_vfs_unlink_and_put(struct path *path)
+{
+	scst_unlink_and_put(path);
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
@@ -15852,7 +15860,7 @@ int scst_remove_file(const char *name)
 
 	res = scst_kern_path(name, 0, &path);
 	if (!res)
-		scst_vfs_unlink_and_put(&path);
+		res = scst_unlink_and_put(&path);
 	else
 		TRACE_DBG("Unable to lookup file '%s' - error %d", name, res);
 
