@@ -11,6 +11,7 @@ scst-kunit-scst := \
 	kunit/event/suites/scst_kunit_event_delivery.o \
 	kunit/lib/suites/scst_kunit_capacity.o \
 	kunit/lib/suites/scst_kunit_lib.o \
+	kunit/lib/suites/scst_kunit_pr_full_status.o \
 	kunit/lib/suites/scst_kunit_percpu_ref.o \
 	kunit/lib/suites/scst_kunit_sgv.o \
 	kunit/lib/suites/scst_kunit_write_same.o \
@@ -19,6 +20,8 @@ scst-kunit-scst := \
 	kunit/order/suites/scst_kunit_order.o \
 	kunit/tm/suites/scst_kunit_tm.o \
 	kunit/unmap/suites/scst_kunit_unmap.o
+
+scst-kunit-fcst := kunit/ft_response_test.o
 
 scst-kunit-iscsi-scst := \
 	kunit/suites/iscsi_close_test.o \

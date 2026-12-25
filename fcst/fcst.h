@@ -183,6 +183,34 @@ void ft_recv_req(struct ft_sess *sess, struct fc_frame *fp);
 void ft_recv_write_data(struct scst_cmd *cmd, struct fc_frame *fp);
 int ft_send_read_data(struct scst_cmd *cmd);
 
+#ifdef SCST_KUNIT_ENABLED
+#include <kunit/static_stub.h>
+#endif
+
+static inline struct fc_seq *ft_next_seq(struct fc_lport *lport, struct fc_seq *seq)
+{
+#ifdef SCST_KUNIT_ENABLED
+	KUNIT_STATIC_STUB_REDIRECT(fc_seq_start_next, seq);
+#endif
+#ifdef NEW_LIBFC_API
+	return fc_seq_start_next(seq);
+#else
+	return lport->tt.seq_start_next(seq);
+#endif
+}
+
+static inline int ft_send_seq(struct fc_lport *lport, struct fc_seq *seq, struct fc_frame *fp)
+{
+#ifdef SCST_KUNIT_ENABLED
+	KUNIT_STATIC_STUB_REDIRECT(fc_seq_send, lport, seq, fp);
+#endif
+#ifdef NEW_LIBFC_API
+	return fc_seq_send(lport, seq, fp);
+#else
+	return lport->tt.seq_send(lport, seq, fp);
+#endif
+}
+
 /* #define FCST_INJECT_SEND_ERRORS 2 */
 
 #ifdef FCST_INJECT_SEND_ERRORS
