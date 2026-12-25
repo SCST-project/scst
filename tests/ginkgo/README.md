@@ -78,12 +78,17 @@ rejected.
 To run without a checkout, build the suites elsewhere and copy them over:
 
 ```sh
-cd tests/ginkgo
-go test -c -o scst-local.test ./suite
+cd tests/ginkgo &&
+go test -c -o scst-local.test ./suite &&
 go test -c -o scst-iscsi.test ./iscsi
-# On the target, as root:
+```
+
+On the disposable target, run as root. Start iSCSI only after the local
+suite and its cleanup succeed.
+
+```sh
 SCST_TEST_CONFIG=/absolute/config.json ./scst-local.test -test.timeout=0 \
-    -test.v -ginkgo.v -ginkgo.fail-on-empty -ginkgo.label-filter='local && basic'
+    -test.v -ginkgo.v -ginkgo.fail-on-empty -ginkgo.label-filter='local && basic' &&
 SCST_TEST_CONFIG=/absolute/iscsi.json ./scst-iscsi.test -test.timeout=0 \
     -test.v -ginkgo.v -ginkgo.fail-on-empty -ginkgo.label-filter='iscsi && basic'
 ```
