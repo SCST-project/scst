@@ -2696,6 +2696,8 @@ void scst_pr_read_full_status(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 	scst_assert_pr_mutex_held(cmd->dev);
 
+	/* A target-supplied SG entry can exceed the CDB allocation. */
+	buffer_size = min(buffer_size, cmd->bufflen);
 	if (buffer_size < 8)
 		goto skip;
 
