@@ -1643,6 +1643,11 @@ out_rollback:
 	goto out;
 }
 
+static void scst_pr_set_aptpl(struct scst_device *dev, bool requested)
+{
+	dev->pr_aptpl = requested || dev->force_pr_aptpl;
+}
+
 /* Called with dev_pr_mutex locked, no IRQ */
 void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 {
@@ -1717,7 +1722,7 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -1778,7 +1783,7 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -1918,7 +1923,7 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -2817,6 +2822,12 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	res = mutex_lock_interruptible(&dev->dev_pr_mutex);
 	if (res != 0)
 		goto out_free;
+
+	/* Text imports neither carry APTPL nor update the PR files. */
+	if (dev->force_pr_aptpl) {
+		res = -EOPNOTSUPP;
+		goto out_unlock;
+	}
 
 	/* Clear any existing PR state before applying the new one. */
 	scst_pr_remove_registrants(dev);

@@ -3411,6 +3411,48 @@ static struct kobj_attribute dev_dump_prs_attr =
 
 #endif /* defined(CONFIG_SCST_DEBUG) || defined(CONFIG_SCST_TRACING) */
 
+static ssize_t scst_dev_force_pr_aptpl_show(struct kobject *kobj,
+					    struct kobj_attribute *attr, char *buf)
+{
+	struct scst_device *dev = container_of(kobj, struct scst_device, dev_kobj);
+	bool enabled;
+	int res;
+
+	res = mutex_lock_interruptible(&dev->dev_pr_mutex);
+	if (res)
+		return res;
+	enabled = dev->force_pr_aptpl;
+	mutex_unlock(&dev->dev_pr_mutex);
+
+	if (enabled)
+		return sysfs_emit(buf, "1\n%s\n", SCST_SYSFS_KEY_MARK);
+	return sysfs_emit(buf, "0\n");
+}
+
+static ssize_t scst_dev_force_pr_aptpl_store(struct kobject *kobj,
+					     struct kobj_attribute *attr,
+					     const char *buf, size_t count)
+{
+	struct scst_device *dev = container_of(kobj, struct scst_device, dev_kobj);
+	unsigned int val;
+	int res;
+
+	res = kstrtouint(buf, 0, &val);
+	if (res || val > 1)
+		return -EINVAL;
+
+	res = mutex_lock_interruptible(&dev->dev_pr_mutex);
+	if (res)
+		return res;
+	dev->force_pr_aptpl = val;
+	mutex_unlock(&dev->dev_pr_mutex);
+
+	return count;
+}
+
+static struct kobj_attribute dev_force_pr_aptpl_attr =
+	__ATTR(force_pr_aptpl, 0644, scst_dev_force_pr_aptpl_show, scst_dev_force_pr_aptpl_store);
+
 /*
  * pr_state attribute: read/write serialised PR state for failover save/restore.
  * See scst_pr_state_show() / scst_pr_state_store() in scst_pres.c for the
@@ -3995,6 +4037,7 @@ static struct attribute *scst_dev_attrs[] = {
 	&dev_max_tgt_dev_commands_attr.attr,
 	&dev_numa_node_id_attr.attr,
 	&dev_block_attr.attr,
+	&dev_force_pr_aptpl_attr.attr,
 	&dev_pr_state_attr.attr,
 	NULL,
 };
