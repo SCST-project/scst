@@ -180,7 +180,7 @@ func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, che
 		var args []string
 		if opts.Installed {
 			fmt.Fprintf(progress, "Loading %s (installed)\n", module.name)
-			args = []string{"modprobe", "--", module.name}
+			args = []string{"modprobe", "--first-time", "--", module.name}
 		} else {
 			fmt.Fprintf(progress, "Loading %s from checkout\n", module.name)
 			args = []string{"insmod", filepath.Join(opts.SourceDir, module.path)}
@@ -190,6 +190,17 @@ func (m *Modules) Prepare(ctx context.Context, opts Options, run RunProgram, che
 		}
 		if _, err := command(opts.CommandTimeout, args...); err != nil {
 			return err
+		}
+		if opts.Installed {
+			// --first-time rejects an already loaded module. An install
+			// command can still succeed without inserting anything.
+			loaded, err := loadedModules(ctx, opts.CommandTimeout, run)
+			if err != nil {
+				return err
+			}
+			if !loaded[module.name] {
+				return fmt.Errorf("modprobe succeeded without loading %s", module.name)
+			}
 		}
 		m.loaded = append(m.loaded, module.name)
 	}

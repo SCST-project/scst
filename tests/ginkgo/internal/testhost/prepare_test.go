@@ -101,7 +101,15 @@ func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admi
 			delete(h.modules, args[1])
 		}
 	case "modprobe":
-		h.modules[args[2]] = true
+		name := args[2]
+		if args[1] == "--first-time" {
+			name = args[3]
+			if h.modules[name] {
+				r.ExitCode = 1
+				break
+			}
+		}
+		h.modules[name] = true
 	case "make", "mkdir":
 	default:
 		return r, fmt.Errorf("unexpected host program: %q", args)
@@ -462,8 +470,13 @@ func TestLoadInstalledModules(t *testing.T) {
 					[]string{"rmmod", "scst_vdisk"}, []string{"rmmod", "scst"})
 				wantChecks = 2
 			}
-			want = append(want, []string{"modprobe", "--", "scst"}, []string{"modprobe", "--", "scst_vdisk"},
-				[]string{"modprobe", "--", "scst_user"}, []string{"modprobe", "--", "scst_local", "add_default_tgt=0"})
+			for _, name := range []string{"scst", "scst_vdisk", "scst_user", "scst_local"} {
+				args := []string{"modprobe", "--first-time", "--", name}
+				if name == "scst_local" {
+					args = append(args, "add_default_tgt=0")
+				}
+				want = append(want, args, []string{"lsmod"})
+			}
 			if !reflect.DeepEqual(h.calls, want) {
 				t.Fatalf("installed module commands:\ngot  %q\nwant %q", h.calls, want)
 			}
@@ -554,14 +567,15 @@ func TestInstalledISCSIProfile(t *testing.T) {
 			queries++
 		}
 	}
-	want := [][]string{{"modprobe", "--", "scst"}, {"modprobe", "--", "scst_vdisk"}, {"modprobe", "--", "iscsi_scst"}}
+	want := [][]string{{"modprobe", "--first-time", "--", "scst"}, {"modprobe", "--first-time", "--", "scst_vdisk"},
+		{"modprobe", "--first-time", "--", "iscsi_scst"}}
 	if !reflect.DeepEqual(loads, want) || queries != 1 {
 		t.Fatalf("iSCSI profile: loads %q, iscsi_scst queries %d", loads, queries)
 	}
 }
 
 func TestInstalledPartialLoadUnloads(t *testing.T) {
-	h := &host{fail: "modprobe -- scst_user"}
+	h := &host{fail: "modprobe --first-time -- scst_user"}
 	m := new(Modules)
 	if err := m.Prepare(context.Background(), installedOptions(), h.run, h.empty, io.Discard); err == nil {
 		t.Fatal("load failure accepted")
