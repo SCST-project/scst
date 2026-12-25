@@ -1143,7 +1143,7 @@ static int scst_register_device(struct scsi_device *scsidp)
 
 	res = scst_pr_init_dev(dev);
 	if (res != 0)
-		goto out_free_dev;
+		goto out_pr_clear_dev;
 
 	/*
 	 * Don't add the device to scst_dev_list until its sysfs entries
@@ -1440,7 +1440,7 @@ int scst_register_virtual_device_node(struct scst_dev_type *dev_handler, const c
 
 	res = scst_pr_init_dev(dev);
 	if (res != 0)
-		goto out_free_dev;
+		goto out_pr_clear_dev;
 
 	/*
 	 * We can drop scst_mutex, because we have not yet added the dev in
