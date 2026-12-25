@@ -3472,7 +3472,11 @@ static ssize_t scst_dev_sysfs_pr_state_store(struct kobject *kobj,
 
 	dev = container_of(kobj, struct scst_device, dev_kobj);
 
-	state_buf = kasprintf(GFP_KERNEL, "%.*s", (int)count, buf);
+	/* The worker uses strlen(). Never import just the prefix before a NUL. */
+	if (memchr(buf, '\0', count))
+		return -EINVAL;
+
+	state_buf = kstrndup(buf, count, GFP_KERNEL);
 	if (!state_buf)
 		return -ENOMEM;
 
