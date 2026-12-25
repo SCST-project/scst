@@ -1279,8 +1279,11 @@ int scst_pr_init_dev(struct scst_device *dev)
 	sBUG_ON(!dev->pr_file_name || !dev->pr_file_name1);
 
 	res = scst_pr_load_device_file(dev);
-	if (res == -ENOENT)
+	if (res == -ENOENT) {
+		/* A new file pair starts with no persistent registrations. */
+		dev->pr_aptpl = 0;
 		res = 0;
+	}
 
 	TRACE_EXIT_RES(res);
 	return res;
