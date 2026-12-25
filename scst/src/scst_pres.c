@@ -54,6 +54,7 @@
 #endif
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -388,10 +389,13 @@ void scst_pr_clear_holder(struct scst_device *dev)
 	TRACE_EXIT();
 }
 
-static struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id,
-							    __be64 key, gfp_t gfp_flags)
+SCST_KUNIT_VISIBLE
+struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id,
+						     __be64 key, gfp_t gfp_flags)
 {
 	struct scst_dev_registrant *reg;
+
+	SCST_KUNIT_REDIRECT(scst_pr_alloc_registrant, tid_len, rel_tgt_id, key, gfp_flags);
 
 	reg = kzalloc_obj(*reg, gfp_flags);
 	if (!reg) {
