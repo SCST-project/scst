@@ -121,7 +121,7 @@ var _ = Describe("User-space handler devices", Label("scsi", "user"), func() {
 			Skip("scst installed: fileio_tgt not found on PATH or in /usr/local/bin/scst, /usr/bin/scst, /usr/sbin, /usr/local/sbin, /usr/bin, /usr/local/bin; set fileio_tgt")
 		}
 		if components.Installed && components.IncludeDir == "" {
-			Skip("scst installed: scst_user.h not found in /usr/include/scst or /usr/local/include/scst; install the SCST development headers")
+			Skip("scst installed: incomplete or missing SCST development headers in /usr/include/scst and /usr/local/include/scst")
 		}
 	})
 	DescribeTable("keep replies, geometry and data intact across a handler fault",
