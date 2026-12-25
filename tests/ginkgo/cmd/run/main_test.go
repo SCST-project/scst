@@ -98,6 +98,35 @@ func TestConfigurationRejectedBeforeAnySuiteRuns(t *testing.T) {
 	}
 }
 
+func TestInstalledBuildRejectedBeforeISCSI(t *testing.T) {
+	calls := stub(t, 0, 7)
+	config := filepath.Join(t.TempDir(), "config.json")
+	const installed = `{
+		"scst":"installed", "disposable_host":true,
+		"iscsi":{"target_address":"192.0.2.1", "port":3260, "login_timeout":"10s",
+			"initiator":{"host":"192.0.2.2", "user":"root", "port":22,
+				"disposable_host":true, "lock_file":"/tmp/initiator.lock"}}
+	}`
+	if err := os.WriteFile(config, []byte(installed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCST_TEST_CONFIG", config)
+	t.Setenv("SCST_TEST_BUILD", "1")
+	if err := run(false); err == nil || !strings.Contains(err.Error(), "ginkgo-test-build") {
+		t.Fatalf("expected installed build error, got %v", err)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("launched iSCSI suite with an invalid build request")
+	}
+	t.Setenv("SCST_TEST_BUILD", "0")
+	if err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "./iscsi\n" {
+		t.Fatalf("installed run: calls=%q, err=%v", got, err)
+	}
+}
+
 func stub(t *testing.T, local, iscsi int) string {
 	t.Helper()
 	binary, err := os.Executable()

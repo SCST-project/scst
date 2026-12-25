@@ -30,6 +30,8 @@ type host struct {
 	execFail bool
 	listing  string
 	modpath  string
+	plans    map[string]string
+	noInsert string
 }
 
 func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admin.Result, error) {
@@ -102,6 +104,10 @@ func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admi
 		}
 	case "modprobe":
 		if args[1] == "--show-depends" {
+			if plan, ok := h.plans[args[3]]; ok {
+				r.Stdout = plan
+				break
+			}
 			name := strings.ReplaceAll(args[3], "_", "-")
 			r.Stdout = "insmod /lib/modules/6.12-test/extra/" + name + ".ko.xz\n"
 			break
@@ -114,7 +120,9 @@ func (h *host) run(_ context.Context, limit time.Duration, args ...string) (admi
 				break
 			}
 		}
-		h.modules[name] = true
+		if name != h.noInsert {
+			h.modules[name] = true
+		}
 	case "make", "mkdir":
 	default:
 		return r, fmt.Errorf("unexpected host program: %q", args)
@@ -579,6 +587,79 @@ func TestInstalledISCSIProfile(t *testing.T) {
 		{"modprobe", "--first-time", "--", "iscsi_scst"}}
 	if !reflect.DeepEqual(loads, want) || queries != 1 {
 		t.Fatalf("iSCSI profile: loads %q, iscsi_scst queries %d", loads, queries)
+	}
+}
+
+func TestInstalledPlanBeforeReplacement(t *testing.T) {
+	const vdisk = "insmod /lib/modules/6.12-test/extra/scst_vdisk.ko\n"
+	const local = "insmod /lib/modules/6.12-test/extra/scst-local.ko.zst\n"
+	for _, tc := range []struct {
+		name, plan, want string
+		iscsi            bool
+	}{
+		{"extra transport", vdisk + local, "scst_local", true},
+		{"premature local driver", local + vdisk, "scst_local", false},
+		{"extra iSCSI driver", vdisk + "insmod /extra/iscsi-scst.ko.xz", "iscsi_scst", false},
+		{"install command", "install /bin/true", "cannot verify", false},
+		{"missing insertion", "builtin crc32c", "does not insert", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &host{modules: map[string]bool{"scst": true}, plans: map[string]string{"scst_vdisk": tc.plan}}
+			opts := installedOptions()
+			opts.ISCSI = tc.iscsi
+			err := new(Modules).Prepare(t.Context(), opts, h.run, h.empty, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("plan error = %v, want %q", err, tc.want)
+			}
+			for _, args := range h.calls {
+				if args[0] == "mkdir" || args[0] == "rmmod" || args[0] == "insmod" ||
+					args[0] == "modprobe" && args[1] != "--show-depends" {
+					t.Fatalf("changed host before checking dependencies: %q", args)
+				}
+			}
+		})
+	}
+}
+
+func TestInstalledPlanAllowsKernelAndCoreDependencies(t *testing.T) {
+	h := &host{plans: map[string]string{
+		"iscsi_scst": "builtin crc32c\ninsmod /kernel/lib/libcrc32c.ko.gz\n" +
+			"insmod /extra/scst.ko\ninsmod /extra/iscsi-scst.ko.zst debug=0\n",
+	}}
+	opts := installedOptions()
+	opts.ISCSI = true
+	if err := new(Modules).Prepare(t.Context(), opts, h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstalledProbeWithoutInsertion(t *testing.T) {
+	h := &host{noInsert: "scst_user"}
+	m := new(Modules)
+	err := m.Prepare(t.Context(), installedOptions(), h.run, h.empty, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "without loading scst_user") {
+		t.Fatalf("missing insertion not detected: %v", err)
+	}
+	if err := m.Unload(t.Context(), time.Minute, h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if calledWith(h.calls, "rmmod scst_user") || h.modules["scst_vdisk"] || h.modules["scst"] {
+		t.Fatalf("incorrect cleanup after no-op: %q", h.calls)
+	}
+}
+
+func TestInstalledAlreadyLoadedModuleIsNotOwned(t *testing.T) {
+	h := &host{modules: map[string]bool{"scst": true}, keep: "scst"}
+	m := new(Modules)
+	if err := m.Prepare(t.Context(), installedOptions(), h.run, h.empty, io.Discard); err == nil {
+		t.Fatal("accepted an already loaded core")
+	}
+	h.calls = nil
+	if err := m.Unload(t.Context(), time.Minute, h.run, h.empty, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("attempted to unload an unowned module: %q", h.calls)
 	}
 }
 
