@@ -1445,40 +1445,18 @@ static void scst_pr_unregister(struct scst_device *dev, struct scst_dev_registra
 /* Called with dev_pr_mutex locked, no IRQ */
 static void scst_pr_unregister_all_tg_pt(struct scst_device *dev, const u8 *transport_id)
 {
-	struct scst_tgt_template *tgtt;
-	u8 proto_id = transport_id[0] & 0x0f;
+	struct scst_dev_registrant *reg, *tmp;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
 
-	/*
-	 * We can't use scst_mutex here since the caller already holds
-	 * dev_pr_mutex.
-	 */
-	mutex_lock(&scst_mutex2);
-
-	list_for_each_entry(tgtt, &scst_template_list, scst_template_list_entry) {
-		struct scst_tgt *tgt;
-
-		if (!tgtt->get_initiator_port_transport_id)
-			continue;
-
-		list_for_each_entry(tgt, &tgtt->tgt_list, tgt_list_entry) {
-			struct scst_dev_registrant *reg;
-
-			if (tgtt->get_initiator_port_transport_id(tgt, NULL, NULL) != proto_id)
-				continue;
-
-			reg = scst_pr_find_reg(dev, transport_id, tgt->rel_tgt_id);
-			if (!reg)
-				continue;
-
+	/* Remote ALUA ports have registrations but no local target object. */
+	list_for_each_entry_safe(reg, tmp, &dev->dev_registrants_list,
+				 dev_registrants_list_entry) {
+		if (tid_equal(reg->transport_id, transport_id))
 			scst_pr_unregister(dev, reg);
-		}
 	}
-
-	mutex_unlock(&scst_mutex2);
 
 	TRACE_EXIT();
 }
