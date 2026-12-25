@@ -115,6 +115,9 @@ struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, con
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
 
+int scst_dlm_prepare_removal(struct scst_device *dev, const struct list_head *victims,
+			     const struct scst_dev_registrant *keep);
+bool scst_dlm_has_login_uas(const struct scst_dev_registrant *reg);
 int scst_dlm_login_uas(struct scst_tgt_dev *tgt_dev);
 void scst_dlm_finish_login(struct scst_tgt_dev *tgt_dev);
 void scst_pr_set_login_tgt_dev(struct scst_device *dev, struct scst_tgt_dev *tgt_dev);

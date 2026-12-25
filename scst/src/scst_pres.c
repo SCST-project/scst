@@ -1399,7 +1399,7 @@ int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev)
 	reg = scst_pr_find_reg(dev, transport_id, rel_tgt_id);
 	if (reg && !reg->tgt_dev) {
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
-		if (dev->pr_dlm && reg->next_rem_ua_idx) {
+		if (dev->pr_dlm && scst_dlm_has_login_uas(reg)) {
 			/* Keep imports from acknowledging UAs while we wait for PR_LOCK. */
 			scst_pr_write_unlock(dev);
 			res = scst_dlm_login_uas(tgt_dev);
@@ -1611,45 +1611,50 @@ static void scst_pr_unregister(struct scst_device *dev, struct scst_dev_registra
 	TRACE_EXIT();
 }
 
-/* Called with dev_pr_mutex locked, no IRQ */
-static void scst_pr_unregister_all_tg_pt(struct scst_device *dev, const u8 *transport_id)
+/* Stage moving queues before any registration, abort or UA side effects. */
+static int scst_pr_prepare_removal(struct scst_cmd *cmd, struct list_head *victims,
+				   const struct scst_dev_registrant *keep)
 {
-	struct scst_tgt_template *tgtt;
-	u8 proto_id = transport_id[0] & 0x0f;
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	if (cmd->dev->pr_dlm && scst_dlm_prepare_removal(cmd->dev, victims, keep)) {
+		struct scst_dev_registrant *reg, *tmp;
 
-	TRACE_ENTRY();
+		list_for_each_entry_safe(reg, tmp, victims, aux_list_entry)
+			list_del_init(&reg->aux_list_entry);
+		scst_set_busy(cmd);
+		return -EIO;
+	}
+#endif
+	return 0;
+}
+
+/* Called with dev_pr_mutex locked, no IRQ */
+static int scst_pr_unregister_ports(struct scst_cmd *cmd, bool all_tg_pt)
+{
+	struct scst_device *dev = cmd->dev;
+	const struct scst_dev_registrant *issuer = cmd->tgt_dev->registrant;
+	const u8 *transport_id = all_tg_pt ? cmd->sess->transport_id : NULL;
+	struct scst_dev_registrant *reg, *tmp;
+	LIST_HEAD(victims);
 
 	scst_assert_pr_mutex_held(dev);
 
-	/*
-	 * We can't use scst_mutex here since the caller already holds
-	 * dev_pr_mutex.
-	 */
-	mutex_lock(&scst_mutex2);
-
-	list_for_each_entry(tgtt, &scst_template_list, scst_template_list_entry) {
-		struct scst_tgt *tgt;
-
-		if (!tgtt->get_initiator_port_transport_id)
+	/* Remote ALUA ports have registrations but no local target object. */
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		if (reg != issuer && !tid_equal(reg->transport_id, transport_id))
 			continue;
-
-		list_for_each_entry(tgt, &tgtt->tgt_list, tgt_list_entry) {
-			struct scst_dev_registrant *reg;
-
-			if (tgtt->get_initiator_port_transport_id(tgt, NULL, NULL) != proto_id)
-				continue;
-
-			reg = scst_pr_find_reg(dev, transport_id, tgt->rel_tgt_id);
-			if (!reg)
-				continue;
-
-			scst_pr_unregister(dev, reg);
-		}
+		/* Release the reservation only after removing the other matches. */
+		if (reg == dev->pr_holder)
+			list_add_tail(&reg->aux_list_entry, &victims);
+		else
+			list_add(&reg->aux_list_entry, &victims);
 	}
 
-	mutex_unlock(&scst_mutex2);
-
-	TRACE_EXIT();
+	if (scst_pr_prepare_removal(cmd, &victims, NULL))
+		return -EIO;
+	list_for_each_entry_safe(reg, tmp, &victims, aux_list_entry)
+		scst_pr_unregister(dev, reg);
+	return 0;
 }
 
 /* Called with dev_pr_mutex locked. Might also be called under scst_mutex2. */
@@ -1841,7 +1846,6 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	__be64 key, action_key;
 	struct scst_device *dev = cmd->dev;
 	struct scst_tgt_dev *tgt_dev = cmd->tgt_dev;
-	struct scst_session *sess = cmd->sess;
 	struct scst_dev_registrant *reg;
 
 	TRACE_ENTRY();
@@ -1863,8 +1867,8 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	reg = tgt_dev->registrant;
 
 	TRACE_PR("Register: initiator %s/%d (%p), key %0llx, action_key %0llx (tgt_dev %p)",
-		 debug_transport_id_to_initiator_name(sess->transport_id),
-		 sess->tgt->rel_tgt_id, reg, be64_to_cpu(key),
+		 debug_transport_id_to_initiator_name(cmd->sess->transport_id),
+		 cmd->sess->tgt->rel_tgt_id, reg, be64_to_cpu(key),
 		 be64_to_cpu(action_key), tgt_dev);
 
 	if (!reg) {
@@ -1897,10 +1901,8 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 			goto out;
 		}
 		if (action_key == 0) {
-			if (all_tg_pt)
-				scst_pr_unregister_all_tg_pt(dev, sess->transport_id);
-			else
-				scst_pr_unregister(dev, reg);
+			if (scst_pr_unregister_ports(cmd, all_tg_pt))
+				goto out;
 		} else {
 			reg->key = action_key;
 		}
@@ -1924,7 +1926,6 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 	struct scst_dev_registrant *reg = NULL;
 	struct scst_device *dev = cmd->dev;
 	struct scst_tgt_dev *tgt_dev = cmd->tgt_dev;
-	struct scst_session *sess = cmd->sess;
 
 	TRACE_ENTRY();
 
@@ -1943,8 +1944,8 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 	reg = tgt_dev->registrant;
 
 	TRACE_PR("Register and ignore: initiator %s/%d (%p), action_key %016llx (tgt_dev %p)",
-		 debug_transport_id_to_initiator_name(sess->transport_id),
-		 sess->tgt->rel_tgt_id, reg, be64_to_cpu(action_key), tgt_dev);
+		 debug_transport_id_to_initiator_name(cmd->sess->transport_id),
+		 cmd->sess->tgt->rel_tgt_id, reg, be64_to_cpu(action_key), tgt_dev);
 
 	if (!reg) {
 		TRACE_PR("Tgt_dev %p is not registered yet - trying to register", tgt_dev);
@@ -1958,10 +1959,8 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 		}
 	} else {
 		if (action_key == 0) {
-			if (all_tg_pt)
-				scst_pr_unregister_all_tg_pt(dev, sess->transport_id);
-			else
-				scst_pr_unregister(dev, reg);
+			if (scst_pr_unregister_ports(cmd, all_tg_pt))
+				goto out;
 		} else {
 			reg->key = action_key;
 		}

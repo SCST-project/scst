@@ -49,9 +49,16 @@ struct scst_dlm_rem_ua {
 	int ascq;
 	/* A local nexus is owed this UA even if a peer acquires a reservation. */
 	bool for_login;
+	/* One-based position in the slot being moved, for local send retries. */
+	u16 move_idx;
+	/* Original position carried by a peer's republished login copy. */
+	u16 login_idx;
 
 	struct scst_lksb lksb;
 	char lvb[PR_DLM_LVB_LEN];
+
+	/* Destination while staging a slot move before unregister. */
+	struct scst_dev_registrant *move_to;
 
 	/*
 	 * Keep the list entry name generic as expect to reuse the struct
@@ -263,6 +270,52 @@ static void scst_dlm_drop_retry(struct scst_dev_registrant *reg, int key, int as
 			scst_dlm_pr_reg_release_rem_ua(ua);
 }
 
+/* Only retire retries covered by the login's copy of the old queue. */
+static void scst_dlm_ack_move(struct scst_dev_registrant *reg, u16 ack)
+{
+	struct scst_dlm_rem_ua *ua, *next;
+
+	if (!ack)
+		return;
+	list_for_each_entry_safe(ua, next, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		if (!ua->for_login && ua->move_idx && ua->move_idx <= ack)
+			scst_dlm_pr_reg_release_rem_ua(ua);
+}
+
+/* Moving a saved login copy again must not renumber its acknowledgment. */
+static u16 scst_dlm_login_idx(const struct scst_dlm_rem_ua *ua)
+{
+	if (ua->login_idx)
+		return ua->login_idx;
+	return ua->for_login ? ua->move_idx : 0;
+}
+
+static bool scst_dlm_has_move_retry(const struct scst_dev_registrant *reg)
+{
+	const struct scst_dlm_rem_ua *ua;
+
+	list_for_each_entry(ua, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		if (!ua->for_login && ua->move_idx)
+			return true;
+	return false;
+}
+
+/* A failed slot move can leave a republished login copy on the retry list. */
+static u16 scst_dlm_login_ack(const struct scst_dev_registrant *reg)
+{
+	const struct scst_dlm_rem_ua *ua;
+	u16 ack = 0;
+
+	list_for_each_entry(ua, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		ack = max(ack, scst_dlm_login_idx(ua));
+	return ack;
+}
+
+bool scst_dlm_has_login_uas(const struct scst_dev_registrant *reg)
+{
+	return reg->next_rem_ua_idx || scst_dlm_login_ack(reg);
+}
+
 static void scst_dlm_clear_sent_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
 {
 	struct scst_dlm_rem_ua *ua, *tmp;
@@ -398,7 +451,8 @@ static bool scst_dlm_valid_slot(const struct scst_lksb *slot,
 
 /* Read the whole queue before delivering, moving or acknowledging any part. */
 static int scst_dlm_read_uas(struct scst_device *dev, dlm_lockspace_t *ls,
-			     struct scst_dev_registrant *reg, struct list_head *received)
+			     struct scst_dev_registrant *reg, struct list_head *received,
+			     bool stage)
 {
 	const struct pr_reg_lvb *lvb = (void *)reg->lvb;
 	int i;
@@ -408,6 +462,10 @@ static int scst_dlm_read_uas(struct scst_device *dev, dlm_lockspace_t *ls,
 
 		if (!ua)
 			return -EIO;
+		if (stage) {
+			ua->move_to = reg;
+			ua->move_idx = i + 1;
+		}
 		list_add_tail(&ua->rem_ua_list_entry, received);
 	}
 	return 0;
@@ -423,7 +481,7 @@ static void scst_dlm_stage_login_uas(struct scst_device *dev, dlm_lockspace_t *l
 	struct list_head *saved = &dev->pr_dlm->login_uas;
 	LIST_HEAD(received);
 
-	if (scst_dlm_read_uas(dev, ls, reg, &received)) {
+	if (scst_dlm_read_uas(dev, ls, reg, &received, true)) {
 		scst_dlm_complete_uas(&received, NULL);
 		return;
 	}
@@ -432,17 +490,27 @@ static void scst_dlm_stage_login_uas(struct scst_device *dev, dlm_lockspace_t *l
 }
 
 static int scst_dlm_receive_uas(struct scst_device *dev, dlm_lockspace_t *ls,
-				struct scst_dev_registrant *reg, struct list_head *received)
+				struct scst_dev_registrant *reg, struct list_head *received,
+				u16 saved)
 {
 	struct pr_reg_lvb *lvb = (void *)reg->lvb;
+	struct scst_dlm_rem_ua *ua;
 	int res;
 
-	res = scst_dlm_read_uas(dev, ls, reg, received);
-	if (!res) {
-		reg->next_rem_ua_idx = 0;
-		lvb->next_rem_ua_idx = 0;
+	res = scst_dlm_read_uas(dev, ls, reg, received, false);
+	if (res)
+		return res;
+
+	/* A detached nexus can have republished its saved copy between logins. */
+	list_for_each_entry(ua, received, rem_ua_list_entry) {
+		saved = max(saved, ua->login_idx);
+		ua->login_idx = 0;
 	}
-	return res;
+	if (saved > be16_to_cpu(lvb->move_ack))
+		lvb->move_ack = cpu_to_be16(saved);
+	reg->next_rem_ua_idx = 0;
+	lvb->next_rem_ua_idx = 0;
+	return 0;
 }
 
 static struct scst_dlm_rem_ua *scst_dlm_find_ua(const struct list_head *head,
@@ -465,6 +533,7 @@ static void scst_dlm_keep_uas(struct scst_dev_registrant *reg, struct list_head 
 	list_for_each_entry_safe(ua, next, received, rem_ua_list_entry) {
 		struct scst_dlm_rem_ua *pending;
 
+		ua->move_to = NULL;
 		ua->for_login = true;
 		pending = scst_dlm_find_ua(&reg->pending_rem_ua_list, ua->key, ua->asc, ua->ascq);
 		if (!pending)
@@ -596,6 +665,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 					scst_dlm_keep_uas(reg, &pr_dlm->login_uas, true);
 				scst_dlm_clear_sent_uas(ls, reg);
 			}
+			scst_dlm_ack_move(reg, be16_to_cpu(reg_lvb->move_ack));
 			scst_dlm_pr_rm_reg_ls(ls, reg, false);
 			reg->lksb.lksb.sb_lkid = reg_lksb[i].lksb.sb_lkid;
 			reg->dlm_idx = i;
@@ -628,7 +698,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		if (unlikely(reg->next_rem_ua_idx && reg->tgt_dev)) {
 			struct scst_tgt_dev *tgt_dev = scst_pr_ua_tgt_dev(dev, reg);
 			LIST_HEAD(received);
-			int rc = scst_dlm_receive_uas(dev, ls, reg, &received);
+			int rc = scst_dlm_receive_uas(dev, ls, reg, &received, 0);
 
 			if (!rc && test_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags))
 				scst_dlm_keep_uas(reg, &received, false);
@@ -709,6 +779,88 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 }
 
 /*
+ * The UA lock names include the slot number. Read the old slot before
+ * dropping any locks, even when another node published the UAs. The
+ * shared count may already reflect an acknowledgment we have not seen.
+ */
+static int scst_dlm_stage_uas(struct scst_device *dev, struct scst_dev_registrant *reg,
+			      struct list_head *staged)
+{
+	dlm_lockspace_t *ls = dev->pr_dlm->ls;
+	struct scst_lksb slot = {};
+	char name[32];
+	int res;
+
+	snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+	slot.lksb.sb_lvbptr = reg->lvb;
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PR, &slot, DLM_LKF_VALBLK, name, NULL);
+	if (res >= 0) {
+		if (scst_dlm_valid_slot(&slot, reg)) {
+			const struct pr_reg_lvb *lvb = (void *)reg->lvb;
+
+			scst_dlm_ack_move(reg, be16_to_cpu(lvb->move_ack));
+			res = scst_dlm_read_uas(dev, ls, reg, staged, true);
+		} else {
+			res = -EIO;
+		}
+	}
+	scst_dlm_remove_lock(ls, &slot, name);
+	return res;
+}
+
+static bool scst_dlm_is_victim(const struct list_head *victims,
+			       const struct scst_dev_registrant *reg)
+{
+	const struct scst_dev_registrant *victim;
+
+	list_for_each_entry(victim, victims, aux_list_entry)
+		if (victim == reg)
+			return true;
+	return false;
+}
+
+/*
+ * PR_LOCK keeps the slot map stable until publication. Stage only surviving
+ * registrations outside the compacted range. A reservation transfer can
+ * keep the issuer even when its key matched the PREEMPT list.
+ */
+int scst_dlm_prepare_removal(struct scst_device *dev, const struct list_head *victims,
+			     const struct scst_dev_registrant *keep)
+{
+	struct scst_dev_registrant *reg;
+	struct scst_dlm_rem_ua *ua, *next;
+	LIST_HEAD(staged);
+	int survivors;
+
+	lockdep_assert_pr_write_lock_held(dev);
+	survivors = scst_pr_num_regs(dev);
+	list_for_each_entry(reg, victims, aux_list_entry)
+		if (reg != keep)
+			survivors--;
+
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		if (reg->dlm_idx < survivors ||
+		    (!reg->next_rem_ua_idx && !scst_dlm_has_move_retry(reg)) ||
+		    (reg != keep && scst_dlm_is_victim(victims, reg)))
+			continue;
+		if (scst_dlm_stage_uas(dev, reg, &staged))
+			goto failed;
+	}
+
+	/* Prepend in reverse order so older UAs stay ahead of new ones. */
+	list_for_each_entry_safe_reverse(ua, next, &staged, rem_ua_list_entry) {
+		list_move(&ua->rem_ua_list_entry, &ua->move_to->pending_rem_ua_list);
+		ua->move_to = NULL;
+	}
+	return 0;
+
+failed:
+	list_for_each_entry_safe(ua, next, &staged, rem_ua_list_entry)
+		scst_dlm_pr_reg_release_rem_ua(ua);
+	return -EIO;
+}
+
+/*
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
  */
@@ -772,12 +924,19 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
 				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 				       reg_name, NULL) >= 0) {
+			__be16 move_ack = 0;
+
 			reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
 			/* The peer may have acknowledged before our reread work ran. */
+			if (scst_dlm_valid_slot(&reg->lksb, reg)) {
+				move_ack = reg_lvb->move_ack;
+				scst_dlm_ack_move(reg, be16_to_cpu(move_ack));
+			}
 			if (!(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
 			    reg_lvb->version == 1 && !reg_lvb->next_rem_ua_idx)
 				reg->next_rem_ua_idx = 0;
 			memset(reg->lvb, 0, sizeof(reg->lvb));
+			reg_lvb->move_ack = move_ack;
 			reg_lvb->key = reg->key;
 			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
 			reg_lvb->version = 1;
@@ -1102,7 +1261,7 @@ static void scst_trigger_reread_lvb(struct scst_pr_dlm_data *const pr_dlm,
 /*
  * Use a separate lock so a failed acknowledgment cannot leave the
  * long-lived registration lock in PW mode. PR_LOCK excludes slot moves.
- * Return the number of acknowledged UAs or a negative error.
+ * Return positive on acknowledgment or a negative error on failure.
  */
 static int scst_dlm_drain_slot(struct scst_device *dev, dlm_lockspace_t *ls,
 			       struct scst_dev_registrant *reg)
@@ -1111,7 +1270,8 @@ static int scst_dlm_drain_slot(struct scst_device *dev, dlm_lockspace_t *ls,
 	struct scst_lksb slot = {};
 	LIST_HEAD(received);
 	char name[32];
-	u16 count = 0;
+	u16 count = 0, saved = scst_dlm_login_ack(reg);
+	__be16 old_ack;
 	int res;
 
 	lockdep_assert_pr_write_lock_held(dev);
@@ -1129,7 +1289,8 @@ static int scst_dlm_drain_slot(struct scst_device *dev, dlm_lockspace_t *ls,
 
 	count = be16_to_cpu(lvb->next_rem_ua_idx);
 	reg->next_rem_ua_idx = count;
-	res = scst_dlm_receive_uas(dev, ls, reg, &received);
+	old_ack = lvb->move_ack;
+	res = scst_dlm_receive_uas(dev, ls, reg, &received, saved);
 	if (res)
 		goto out;
 
@@ -1138,7 +1299,20 @@ static int scst_dlm_drain_slot(struct scst_device *dev, dlm_lockspace_t *ls,
 	if (res < 0) {
 		reg->next_rem_ua_idx = count;
 		lvb->next_rem_ua_idx = cpu_to_be16(count);
+		lvb->move_ack = old_ack;
 		goto out;
+	}
+	if (saved) {
+		struct scst_dlm_rem_ua *ua;
+
+		/* A peer can echo our acknowledgment before the last LUN attaches. */
+		list_for_each_entry(ua, &reg->pending_rem_ua_list, rem_ua_list_entry) {
+			if (!scst_dlm_login_idx(ua))
+				continue;
+			ua->for_login = true;
+			ua->move_idx = 0;
+			ua->login_idx = 0;
+		}
 	}
 	scst_dlm_clear_sent_uas(ls, reg);
 out:
@@ -1147,7 +1321,7 @@ out:
 	else
 		scst_dlm_complete_uas(&received, NULL);
 	scst_dlm_remove_lock(ls, &slot, name);
-	return res ? res : count;
+	return res ? res : (count || saved);
 }
 
 /* Called under scst_mutex before the new nexus accepts commands. */
@@ -1177,7 +1351,7 @@ int scst_dlm_login_uas(struct scst_tgt_dev *tgt_dev)
 
 	tgt_dev->registrant = reg;
 	reg->tgt_dev = tgt_dev;
-	if (reg->next_rem_ua_idx)
+	if (scst_dlm_has_login_uas(reg))
 		res = scst_dlm_drain_slot(dev, ls, reg);
 	if (res < 0) {
 		tgt_dev->registrant = NULL;
@@ -2029,6 +2203,9 @@ static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 	if (ua) {
 		if (for_login)
 			ua->for_login = true;
+		/* A previous move acknowledgment cannot cover a fresh event. */
+		if (!ua->for_login)
+			ua->move_idx = 0;
 		goto out;
 	}
 
@@ -2107,6 +2284,7 @@ static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	ua_lvb->key = ua->key;
 	ua_lvb->asc = ua->asc;
 	ua_lvb->ascq = ua->ascq;
+	ua_lvb->move_idx = cpu_to_be16(scst_dlm_login_idx(ua));
 
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
 			       DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_ua_name, NULL) < 0) {
@@ -2181,6 +2359,7 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	ua->key = ua_lvb->key;
 	ua->asc = ua_lvb->asc;
 	ua->ascq = ua_lvb->ascq;
+	ua->login_idx = be16_to_cpu(ua_lvb->move_idx);
 
 	/*
 	 * Now unlock again, we're done reading this from the DLM and have no

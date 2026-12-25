@@ -160,7 +160,7 @@ struct pr_lvb {
  * @registered_by_nodeid: Corosync node ID recorded on slot assignment.
  *		For ALL_TG_PT this may identify the creator instead of the nexus.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
- * @pad:	Ensure this struct is a multiple of 8 bytes
+ * @move_ack:	Highest original queue position acknowledged during login
  */
 struct pr_reg_lvb {
 	__be64	key;
@@ -170,7 +170,7 @@ struct pr_reg_lvb {
 	u8	tid[228];
 	__be32  registered_by_nodeid;
 	__be16	next_rem_ua_idx;
-	u8	pad[2];
+	__be16	move_ack;
 };
 
 /**
@@ -178,12 +178,14 @@ struct pr_reg_lvb {
  * @key:	sense key
  * @asc:	additional sense code
  * @ascq:	additional sense code qualifier
+ * @move_idx:	Original one-based queue position of a republished login copy, or zero
  */
 struct dlm_ua_lvb {
 	u8	version;
 	u8	key;
 	u8	asc;
 	u8	ascq;
+	__be16	move_idx;
 };
 
 #endif /* __SCST_PRES_DLM_H */
