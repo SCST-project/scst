@@ -216,13 +216,11 @@ int ft_send_response(struct scst_cmd *cmd)
 		}
 
 		if (dir == SCST_DATA_BIDI) {
-			bi_resid = (signed int)scst_cmd_get_out_bufflen(cmd) -
-				   scst_cmd_get_resp_data_len(cmd);
+			scst_get_resid(cmd, &bi_resid, NULL);
 			if (bi_resid)
 				len += sizeof(__be32);
 		} else {
-			resid = (signed int)scst_cmd_get_bufflen(cmd) -
-				scst_cmd_get_resp_data_len(cmd);
+			scst_get_resid(cmd, &resid, NULL);
 		}
 	}
 

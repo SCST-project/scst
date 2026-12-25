@@ -53,7 +53,6 @@ int ft_send_read_data(struct scst_cmd *cmd)
 	size_t mem_len;
 	u32 mem_off;
 	size_t tlen;
-	struct page *page;
 	int use_sg;
 	int error;
 	u8 *to = NULL;
@@ -65,7 +64,7 @@ int ft_send_read_data(struct scst_cmd *cmd)
 	lport = ep->lp;
 
 	frame_off = fcmd->read_data_len;
-	tlen = scst_cmd_get_resp_data_len(cmd);
+	tlen = scst_cmd_get_adjusted_resp_data_len(cmd);
 	FT_IO_DBG("oid %x oxid %x resp_len %zd frame_off %u\n",
 		  ep->oid, ep->oxid, tlen, frame_off);
 	if (tlen <= frame_off)
@@ -155,7 +154,8 @@ int ft_send_read_data(struct scst_cmd *cmd)
 		BUG_ON(tlen > frame_len);
 
 		if (use_sg) {
-			page = virt_to_page(from + mem_off);
+			struct page *page = virt_to_page(from + mem_off);
+
 			get_page(page);
 			tlen = min_t(size_t, tlen,
 				     PAGE_SIZE - (mem_off & ~PAGE_MASK));
@@ -194,11 +194,14 @@ int ft_send_read_data(struct scst_cmd *cmd)
 		error = FCST_INJ_SEND_ERR(lport->tt.seq_send(lport, fcmd->seq,
 							     fp));
 #endif
+		/* libfc owns the submitted frame even on a send error. */
+		fp = NULL;
 		if (error) {
+			scst_put_buf(cmd, from);
 			pr_warn("Sending frame with oid %#x oxid %#x resp_len %d failed at frame_off %u / remaining %zu with error code %d  - %s",
 				ep->oid, ep->oxid,
-				scst_cmd_get_resp_data_len(cmd), frame_off,
-				remaining, error, error == -ENOMEM ?
+				scst_cmd_get_adjusted_resp_data_len(cmd),
+				frame_off, remaining, error, error == -ENOMEM ?
 				"retrying" : "giving up");
 			return error == -ENOMEM ? SCST_TGT_RES_QUEUE_FULL :
 				SCST_TGT_RES_FATAL_ERROR;
@@ -206,7 +209,9 @@ int ft_send_read_data(struct scst_cmd *cmd)
 			fcmd->read_data_len = frame_off;
 		}
 	}
-	if (mem_len)
+	if (fp)
+		fc_frame_free(fp);
+	if (from)
 		scst_put_buf(cmd, from);
 	if (remaining) {
 		FT_IO_DBG("remaining read data %zd\n", remaining);
