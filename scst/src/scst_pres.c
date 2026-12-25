@@ -2750,37 +2750,37 @@ skip:
  * The generation counter is preserved so initiators that cached the previous
  * value are not confused by a generation reset after failover.
  *
- * PAGE_SIZE (4096 bytes) supports approximately 20-50 registrants depending
- * on initiator identity length.  Sufficient for typical deployments
- * (WSFC 2-16 nodes, VMware RDM with a handful of hosts).
+ * Both sysfs and dev_disk use a single page. A partial list of registrants
+ * must never be reported as a complete snapshot.
  */
 
 /**
  * scst_pr_state_show - serialise in-memory PR state to a text buffer.
  * @dev:      SCST device whose PR state to serialise.
- * @buf:      Destination buffer, must be at least PAGE_SIZE bytes.
+ * @buf:      Destination buffer.
  * @buf_size: Size of @buf in bytes.
  *
  * Must be called under dev_pr_mutex.
- * Returns the number of bytes written (not including NUL terminator),
- * or a negative error code.
+ * Returns the number of bytes written excluding the trailing NUL, or
+ * -EOVERFLOW if the complete snapshot and its NUL do not fit.
  */
 ssize_t scst_pr_state_show(struct scst_device *dev, char *buf, size_t buf_size)
 {
-	ssize_t pos = 0;
 	struct scst_dev_registrant *reg;
+	size_t pos;
 
 	scst_assert_pr_mutex_held(dev);
 
-	pos += scnprintf(buf + pos, buf_size - pos, "version 1\n");
-	pos += scnprintf(buf + pos, buf_size - pos, "generation %u\n",
-			 dev->pr_generation);
+	pos = snprintf(buf, buf_size, "version 1\ngeneration %u\n", dev->pr_generation);
+	if (pos >= buf_size)
+		return -EOVERFLOW;
 
-	if (dev->pr_is_set)
-		pos += scnprintf(buf + pos, buf_size - pos,
-				 "reservation %02x %02x\n",
-				 (unsigned int)dev->pr_type,
-				 (unsigned int)dev->pr_scope);
+	if (dev->pr_is_set) {
+		pos += snprintf(buf + pos, buf_size - pos, "reservation %02x %02x\n",
+				(unsigned int)dev->pr_type, (unsigned int)dev->pr_scope);
+		if (pos >= buf_size)
+			return -EOVERFLOW;
+	}
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
@@ -2788,12 +2788,13 @@ ssize_t scst_pr_state_show(struct scst_device *dev, char *buf, size_t buf_size)
 		u8 holder = scst_pr_is_holder(dev, reg) ? 1 : 0;
 		u32 i;
 
-		pos += scnprintf(buf + pos, buf_size - pos,
-				 "registrant %u %016llx %u %u ",
-				 (unsigned int)reg->rel_tgt_id,
-				 be64_to_cpu(reg->key),
-				 (unsigned int)holder,
-				 tid_size);
+		pos += snprintf(buf + pos, buf_size - pos, "registrant %u %016llx %u %u ",
+				(unsigned int)reg->rel_tgt_id, be64_to_cpu(reg->key),
+				(unsigned int)holder, tid_size);
+
+		/* Two hex digits per byte, a newline and the terminating NUL. */
+		if (pos + 2 * tid_size + 1 >= buf_size)
+			return -EOVERFLOW;
 
 		for (i = 0; i < tid_size; i++)
 			pos += scnprintf(buf + pos, buf_size - pos,
