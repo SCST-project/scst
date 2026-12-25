@@ -56,14 +56,19 @@ development headers and are skipped without them.
 
 - Modules are resolved with `modinfo -n` and loaded with `modprobe`, as kmod
   finds them for the running kernel, including `weak-updates` links. The
-  file must be under `/lib/modules/<release>/` or `/usr/lib/modules/<release>/`;
-  a vermagic naming another release is logged, not rejected.
+  file must be under `/lib/modules/<release>/` or `/usr/lib/modules/<release>/`.
+  The suite logs and accepts a different vermagic. Before replacing the stack,
+  the suite checks `modprobe --show-depends` for unexpected SCST modules,
+  early transport loads and `install` commands whose effects it cannot verify.
+  It records a module for cleanup only after `modprobe --first-time`
+  succeeds and the module appears in `lsmod`.
 - `iscsi-scstd` is searched on `PATH`, then in `/usr/sbin` and `/usr/local/sbin`.
 - `fileio_tgt` is searched on `PATH`, then in `/usr/local/bin/scst`,
   `/usr/bin/scst`, `/usr/sbin`, `/usr/local/sbin`, `/usr/bin` and
   `/usr/local/bin`.
-- Headers come from `/usr/include/scst` or `/usr/local/include/scst`, whichever
-  contains `scst_user.h` first.
+- The program search skips non-executable files. Headers come from the first
+  of `/usr/include/scst` and `/usr/local/include/scst` containing all three
+  files `scst_user.h`, `scst_const.h` and `scst_itf_ver.h`.
 
 `iscsi_daemon` and `fileio_tgt` override the search; a bare name is searched
 on `PATH` only. They are rejected in checkout mode, so a run never mixes
@@ -78,10 +83,12 @@ go test -c -o scst-local.test ./suite
 go test -c -o scst-iscsi.test ./iscsi
 # On the target, as root:
 SCST_TEST_CONFIG=/absolute/config.json ./scst-local.test -test.timeout=0 \
-    -test.v -ginkgo.v -ginkgo.label-filter='local && basic'
+    -test.v -ginkgo.v -ginkgo.fail-on-empty -ginkgo.label-filter='local && basic'
+SCST_TEST_CONFIG=/absolute/iscsi.json ./scst-iscsi.test -test.timeout=0 \
+    -test.v -ginkgo.v -ginkgo.fail-on-empty -ginkgo.label-filter='iscsi && basic'
 ```
 
-Run `scst-iscsi.test` the same way with an iSCSI config and `iscsi && basic`.
+Keep `-ginkgo.fail-on-empty` so a filter that selects no specs fails the run.
 
 ## Select tests
 
