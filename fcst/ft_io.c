@@ -100,11 +100,7 @@ int ft_send_read_data(struct scst_cmd *cmd)
 		mem_len -= tlen;
 		mem_off = tlen;
 	} else {
-#ifdef NEW_LIBFC_API
-		fcmd->seq = fc_seq_start_next(fcmd->seq);
-#else
-		fcmd->seq = lport->tt.seq_start_next(fcmd->seq);
-#endif
+		fcmd->seq = ft_next_seq(lport, fcmd->seq);
 	}
 
 	/*
@@ -188,12 +184,7 @@ int ft_send_read_data(struct scst_cmd *cmd)
 			       remaining ? (FC_FC_EX_CTX | FC_FC_REL_OFF) :
 			       (FC_FC_EX_CTX | FC_FC_REL_OFF | FC_FC_END_SEQ),
 			       fh_off);
-#ifdef NEW_LIBFC_API
-		error = FCST_INJ_SEND_ERR(fc_seq_send(lport, fcmd->seq, fp));
-#else
-		error = FCST_INJ_SEND_ERR(lport->tt.seq_send(lport, fcmd->seq,
-							     fp));
-#endif
+		error = FCST_INJ_SEND_ERR(ft_send_seq(lport, fcmd->seq, fp));
 		/* libfc owns the submitted frame even on a send error. */
 		fp = NULL;
 		if (error) {

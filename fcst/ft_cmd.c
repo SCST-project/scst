@@ -157,6 +157,14 @@ void ft_cmd_free(struct scst_cmd *cmd)
 	ft_cmd_done(fcmd);
 }
 
+static inline void ft_response_done(struct scst_cmd *cmd)
+{
+#ifdef SCST_KUNIT_ENABLED
+	KUNIT_STATIC_STUB_REDIRECT(scst_tgt_cmd_done, cmd, SCST_CONTEXT_SAME);
+#endif
+	scst_tgt_cmd_done(cmd, SCST_CONTEXT_SAME);
+}
+
 /*
  * Send response.
  */
@@ -262,19 +270,11 @@ int ft_send_response(struct scst_cmd *cmd)
 	/*
 	 * Send response.
 	 */
-#ifdef NEW_LIBFC_API
-	fcmd->seq = fc_seq_start_next(fcmd->seq);
-#else
-	fcmd->seq = lport->tt.seq_start_next(fcmd->seq);
-#endif
+	fcmd->seq = ft_next_seq(lport, fcmd->seq);
 	fc_fill_fc_hdr(fp, FC_RCTL_DD_CMD_STATUS, ep->did, ep->sid, FC_TYPE_FCP,
 		       FC_FC_EX_CTX | FC_FC_LAST_SEQ | FC_FC_END_SEQ, 0);
 
-#ifdef NEW_LIBFC_API
-	error = FCST_INJ_SEND_ERR(fc_seq_send(lport, fcmd->seq, fp));
-#else
-	error = FCST_INJ_SEND_ERR(lport->tt.seq_send(lport, fcmd->seq, fp));
-#endif
+	error = FCST_INJ_SEND_ERR(ft_send_seq(lport, fcmd->seq, fp));
 	if (error < 0) {
 		pr_err("Sending response for exchange with OX_ID %#x and RX_ID %#x failed: %d\n",
 		       ep->oxid, ep->rxid, error);
@@ -283,7 +283,7 @@ int ft_send_response(struct scst_cmd *cmd)
 		goto err;
 	}
 done:
-	scst_tgt_cmd_done(cmd, SCST_CONTEXT_SAME);
+	ft_response_done(cmd);
 	return SCST_TGT_RES_SUCCESS;
 
 err:
