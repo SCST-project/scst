@@ -1633,6 +1633,10 @@ int scst_pr_set_cluster_mode(struct scst_device *dev, bool cluster_mode,
 	!defined(CONFIG_SCST_NO_DLM)
 	bool cluster_mode_enabled = false;
 
+	/* Serialize both policy changes under scst_mutex. */
+	if (cluster_mode && dev->force_pr_aptpl)
+		return -EOPNOTSUPP;
+
 	cluster_mode_enabled = dev->cl_ops == &scst_dlm_cl_ops;
 
 	if (cluster_mode_enabled == cluster_mode)
@@ -2145,6 +2149,11 @@ out_rollback:
 	goto out;
 }
 
+static void scst_pr_set_aptpl(struct scst_device *dev, bool requested)
+{
+	dev->pr_aptpl = requested || dev->force_pr_aptpl;
+}
+
 /* Called with dev_pr_mutex locked, no IRQ */
 void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 {
@@ -2219,7 +2228,7 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -2280,7 +2289,7 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -2420,7 +2429,7 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -3377,8 +3386,13 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	}
 
 	res = mutex_lock_interruptible(&dev->dev_pr_mutex);
-	if (res != 0)
+	if (res)
 		goto out_free;
+	/* Text imports neither carry APTPL nor update the PR files. */
+	if (dev->force_pr_aptpl) {
+		res = -EOPNOTSUPP;
+		goto out_unlock;
+	}
 
 	/* Keep the replacement private until every record has been checked. */
 	while ((line = strsep(&p, "\n")) != NULL) {

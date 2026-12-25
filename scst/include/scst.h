@@ -3039,6 +3039,9 @@ struct scst_device {
 	/* Persistent reservation scope */
 	u8 pr_scope;
 
+	/* Updated under dev_pr_mutex independently of the cluster_mode bit. */
+	bool force_pr_aptpl;
+
 	/* Data structures for managing PR data via the DLM */
 	struct scst_pr_dlm_data *pr_dlm;
 
