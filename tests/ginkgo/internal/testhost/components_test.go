@@ -41,9 +41,12 @@ func TestCheckoutComponents(t *testing.T) {
 
 func TestInstalledLookupOrder(t *testing.T) {
 	got := resolveComponents(installedConfig(), "/unused",
-		fakeExists("/usr/local/bin/scst/fileio_tgt", "/usr/bin/fileio_tgt",
-			"/usr/include/scst/scst_user.h", "/usr/local/include/scst/scst_user.h"),
-		fakeLookPath(map[string]string{"iscsi-scstd": "/opt/bin/iscsi-scstd"}))
+		fakeExists("/usr/include/scst/scst_user.h", "/usr/local/include/scst/scst_user.h"),
+		fakeLookPath(map[string]string{
+			"iscsi-scstd":                    "/opt/bin/iscsi-scstd",
+			"/usr/local/bin/scst/fileio_tgt": "/usr/local/bin/scst/fileio_tgt",
+			"/usr/bin/fileio_tgt":            "/usr/bin/fileio_tgt",
+		}))
 	want := Components{true, "/opt/bin/iscsi-scstd", "/usr/local/bin/scst/fileio_tgt", "/usr/include/scst"}
 	if got != want {
 		t.Fatalf("installed components: got %+v, want %+v", got, want)
@@ -52,8 +55,8 @@ func TestInstalledLookupOrder(t *testing.T) {
 
 func TestInstalledFallbacks(t *testing.T) {
 	got := resolveComponents(installedConfig(), "",
-		fakeExists("/usr/local/sbin/iscsi-scstd", "/usr/local/include/scst/scst_user.h"),
-		fakeLookPath(nil))
+		fakeExists("/usr/local/include/scst/scst_user.h"),
+		fakeLookPath(map[string]string{"/usr/local/sbin/iscsi-scstd": "/usr/local/sbin/iscsi-scstd"}))
 	want := Components{true, "/usr/local/sbin/iscsi-scstd", "", "/usr/local/include/scst"}
 	if got != want {
 		t.Fatalf("installed fallbacks: got %+v, want %+v", got, want)
@@ -84,7 +87,8 @@ func TestInstalledBareNameUsesPath(t *testing.T) {
 	if got.ISCSIDaemon != "/opt/x/iscsi-scstd-alt" {
 		t.Fatalf("bare name not looked up on PATH: %+v", got)
 	}
-	got = resolveComponents(cfg, "", fakeExists("/usr/sbin/iscsi-scstd-alt", "/usr/sbin/iscsi-scstd"), fakeLookPath(nil))
+	got = resolveComponents(cfg, "", fakeExists(), fakeLookPath(map[string]string{
+		"/usr/sbin/iscsi-scstd-alt": "/usr/sbin/iscsi-scstd-alt", "/usr/sbin/iscsi-scstd": "/usr/sbin/iscsi-scstd"}))
 	if got.ISCSIDaemon != "" {
 		t.Fatalf("bare name resolved outside PATH: %+v", got)
 	}
