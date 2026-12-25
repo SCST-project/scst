@@ -760,9 +760,9 @@ static int vdev_save_mode_pages(const struct scst_vdisk_dev *virt_dev)
 		goto out_vfree;
 	}
 
-	name1 = kasprintf(GFP_KERNEL, "%s/%s1", VDEV_MODE_PAGES_DIR, virt_dev->name);
+	name1 = kasprintf(GFP_KERNEL, "%s/%s.1", VDEV_MODE_PAGES_DIR, virt_dev->name);
 	if (!name1) {
-		PRINT_ERROR("Unable to create name %s/%s1", VDEV_MODE_PAGES_DIR,
+		PRINT_ERROR("Unable to create name %s/%s.1", VDEV_MODE_PAGES_DIR,
 			    virt_dev->name);
 		res = -ENOMEM;
 		goto out_free_name;
@@ -917,9 +917,9 @@ static int vdev_load_mode_pages(struct scst_vdisk_dev *virt_dev)
 		goto out_vfree;
 	}
 
-	name1 = kasprintf(GFP_KERNEL, "%s/%s1", VDEV_MODE_PAGES_DIR, virt_dev->name);
+	name1 = kasprintf(GFP_KERNEL, "%s/%s.1", VDEV_MODE_PAGES_DIR, virt_dev->name);
 	if (!name1) {
-		PRINT_ERROR("Unable to create name %s/%s1", VDEV_MODE_PAGES_DIR,
+		PRINT_ERROR("Unable to create name %s/%s.1", VDEV_MODE_PAGES_DIR,
 			    virt_dev->name);
 		res = -ENOMEM;
 		goto out_free_name;
