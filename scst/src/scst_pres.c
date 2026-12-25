@@ -2687,7 +2687,8 @@ skip:
 /* Called with dev_pr_mutex locked, no IRQ */
 void scst_pr_read_full_status(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 {
-	int offset = 0, size, size_max;
+	int offset = 0;
+	size_t size, size_max;
 	struct scst_device *dev = cmd->dev;
 	struct scst_dev_registrant *reg;
 
@@ -2708,7 +2709,9 @@ void scst_pr_read_full_status(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 		const u32 ts = scst_tid_size(reg->transport_id);
 		const u32 rec_len = 24 + ts;
 
-		if (size_max - size > rec_len) {
+		/* Report the full length, but only return a prefix of whole records. */
+		size += rec_len;
+		if (size <= size_max) {
 			memset(&buffer[offset], 0, rec_len);
 
 			put_unaligned(reg->key, (__be64 *)(&buffer[offset]));
@@ -2726,7 +2729,6 @@ void scst_pr_read_full_status(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 			offset += rec_len;
 		}
-		size += rec_len;
 	}
 
 	put_unaligned_be32(size, &buffer[4]);
