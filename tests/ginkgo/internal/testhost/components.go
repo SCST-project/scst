@@ -33,8 +33,8 @@ var (
 // mode.
 func ResolveComponents(cfg testcfg.Config, sourceDir string) Components {
 	exists := func(path string) bool {
-		_, err := os.Stat(path)
-		return err == nil
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
 	}
 	return resolveComponents(cfg, sourceDir, exists, exec.LookPath)
 }
@@ -54,7 +54,9 @@ func resolveComponents(cfg testcfg.Config, sourceDir string,
 		FileioTgt:   findProgram(cfg.FileioTgt, "fileio_tgt", fileioTgtDirs, lookPath),
 	}
 	for _, dir := range includeDirs {
-		if exists(filepath.Join(dir, "scst_user.h")) {
+		if exists(filepath.Join(dir, "scst_user.h")) &&
+			exists(filepath.Join(dir, "scst_const.h")) &&
+			exists(filepath.Join(dir, "scst_itf_ver.h")) {
 			c.IncludeDir = dir
 			break
 		}

@@ -3,6 +3,7 @@ package testhost
 
 import (
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"scst-component-tests/internal/testcfg"
@@ -39,9 +40,15 @@ func TestCheckoutComponents(t *testing.T) {
 	}
 }
 
+func installedHeaders(dir string) []string {
+	return []string{filepath.Join(dir, "scst_user.h"), filepath.Join(dir, "scst_const.h"),
+		filepath.Join(dir, "scst_itf_ver.h")}
+}
+
 func TestInstalledLookupOrder(t *testing.T) {
+	headers := append(installedHeaders("/usr/include/scst"), installedHeaders("/usr/local/include/scst")...)
 	got := resolveComponents(installedConfig(), "/unused",
-		fakeExists("/usr/include/scst/scst_user.h", "/usr/local/include/scst/scst_user.h"),
+		fakeExists(headers...),
 		fakeLookPath(map[string]string{
 			"iscsi-scstd":                    "/opt/bin/iscsi-scstd",
 			"/usr/local/bin/scst/fileio_tgt": "/usr/local/bin/scst/fileio_tgt",
@@ -55,7 +62,7 @@ func TestInstalledLookupOrder(t *testing.T) {
 
 func TestInstalledFallbacks(t *testing.T) {
 	got := resolveComponents(installedConfig(), "",
-		fakeExists("/usr/local/include/scst/scst_user.h"),
+		fakeExists(installedHeaders("/usr/local/include/scst")...),
 		fakeLookPath(map[string]string{"/usr/local/sbin/iscsi-scstd": "/usr/local/sbin/iscsi-scstd"}))
 	want := Components{true, "/usr/local/sbin/iscsi-scstd", "", "/usr/local/include/scst"}
 	if got != want {
