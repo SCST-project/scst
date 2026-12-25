@@ -2,8 +2,10 @@
 package testhost
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"scst-component-tests/internal/testcfg"
@@ -67,6 +69,39 @@ func TestInstalledFallbacks(t *testing.T) {
 	want := Components{true, "/usr/local/sbin/iscsi-scstd", "", "/usr/local/include/scst"}
 	if got != want {
 		t.Fatalf("installed fallbacks: got %+v, want %+v", got, want)
+	}
+}
+
+func TestInstalledFallbackSkipsNonExecutable(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first)
+	if err := os.WriteFile(filepath.Join(first, "fileio_tgt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(second, "fileio_tgt")
+	if err := os.WriteFile(want, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := findProgram("", "fileio_tgt", []string{first, second}, exec.LookPath); got != want {
+		t.Fatalf("found %q, want %q", got, want)
+	}
+}
+
+func TestInstalledIncompleteHeaders(t *testing.T) {
+	first := installedHeaders("/usr/include/scst")
+	second := installedHeaders("/usr/local/include/scst")
+	for i, missing := range first {
+		t.Run(filepath.Base(missing), func(t *testing.T) {
+			partial := slices.Concat(first[:i], first[i+1:])
+			got := resolveComponents(installedConfig(), "", fakeExists(append(partial, second...)...), fakeLookPath(nil))
+			if got.IncludeDir != "/usr/local/include/scst" {
+				t.Fatalf("complete fallback ignored: %q", got.IncludeDir)
+			}
+			got = resolveComponents(installedConfig(), "", fakeExists(append(partial, second[i])...), fakeLookPath(nil))
+			if got.IncludeDir != "" {
+				t.Fatalf("accepted headers split between directories: %q", got.IncludeDir)
+			}
+		})
 	}
 }
 
