@@ -1498,28 +1498,45 @@ static void scst_dlm_post_ast(void *astarg)
 {
 }
 
+/*
+ * A peer holding PR_LOCK may be waiting for our pre-update worker to
+ * downgrade its lock. Keep ls_mutex available to that worker while we
+ * wait. Cleanup cancels both work items synchronously before releasing
+ * the lockspace, but may have detached it by the time we get PR_LOCK.
+ */
+static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
+{
+	struct scst_lksb lksb = {};
+	dlm_lockspace_t *ls;
+	int res;
+
+	mutex_lock(&pr_dlm->ls_mutex);
+	ls = pr_dlm->ls;
+	mutex_unlock(&pr_dlm->ls_mutex);
+	if (!ls)
+		return;
+
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &lksb, 0, PR_LOCK, NULL);
+	if (res >= 0) {
+		mutex_lock(&pr_dlm->ls_mutex);
+		if (pr_dlm->ls == ls) {
+			if (reread)
+				scst_trigger_reread_lvb(pr_dlm, ls);
+			else
+				scst_trigger_lvb_update(pr_dlm, ls);
+		}
+		mutex_unlock(&pr_dlm->ls_mutex);
+	}
+	scst_dlm_remove_lock(ls, &lksb, PR_LOCK);
+}
+
 /* Tell other nodes to refresh their local state from the lock value blocks. */
 static void scst_reread_lvb_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, reread_lvb_work);
-	dlm_lockspace_t *ls;
-	struct scst_lksb pr_lksb;
-	int res;
 
-	mutex_lock(&pr_dlm->ls_mutex);
-	ls = pr_dlm->ls;
-	if (!ls)
-		goto unlock_ls;
-	memset(&pr_lksb, 0, sizeof(pr_lksb));
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK,
-				 NULL);
-	if (res >= 0)
-		scst_trigger_reread_lvb(pr_dlm, ls);
-	scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
-
-unlock_ls:
-	mutex_unlock(&pr_dlm->ls_mutex);
+	scst_dlm_notify_peers(pr_dlm, true);
 }
 
 /* Tell other nodes to update the DLM lock value blocks. */
@@ -1527,22 +1544,8 @@ static void scst_lvb_upd_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, lvb_upd_work);
-	dlm_lockspace_t *ls;
-	struct scst_lksb lksb;
-	int res;
 
-	mutex_lock(&pr_dlm->ls_mutex);
-	ls = pr_dlm->ls;
-	if (!ls)
-		goto unlock_ls;
-	memset(&lksb, 0, sizeof(lksb));
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &lksb, 0, PR_LOCK, NULL);
-	if (res >= 0)
-		scst_trigger_lvb_update(pr_dlm, ls);
-	scst_dlm_remove_lock(ls, &lksb, PR_LOCK);
-
-unlock_ls:
-	mutex_unlock(&pr_dlm->ls_mutex);
+	scst_dlm_notify_peers(pr_dlm, false);
 }
 
 static struct workqueue_struct *__printf(1, 2)
@@ -1661,12 +1664,12 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 	if (ls) {
 		memset(&pr_lksb, 0, sizeof(pr_lksb));
 
-		mutex_lock(&pr_dlm->ls_mutex);
 		scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK, NULL);
+		mutex_lock(&pr_dlm->ls_mutex);
 		scst_dlm_remove_locks(pr_dlm, ls);
-		scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
 		pr_dlm->ls = NULL;
 		mutex_unlock(&pr_dlm->ls_mutex);
+		scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
 
 		if (pr_dlm->from_wq)
 			cancel_work_sync(&pr_dlm->copy_from_dlm_work);
