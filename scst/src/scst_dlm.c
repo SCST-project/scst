@@ -82,7 +82,7 @@ static void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 static inline void compile_time_size_checks(void)
 {
 	BUILD_BUG_ON(sizeof(struct pr_lvb) > PR_DLM_LVB_LEN);
-	BUILD_BUG_ON(sizeof(struct pr_lvb) != 20);
+	BUILD_BUG_ON(sizeof(struct pr_lvb) != 24);
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) > PR_DLM_LVB_LEN);
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) != 248);
 }
@@ -368,7 +368,7 @@ int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, in
 	if (res != -EINPROGRESS)
 		return res;
 
-	/* A missed data upgrade must roll back. */
+	/* A missed data upgrade, including a NOQUEUE probe, must roll back. */
 	if (!bast)
 		scst_dlm_reacquire(ls, DLM_LOCK_CR, &pin, name, NULL);
 	scst_dlm_destroy_lock(ls, lksb, name);
@@ -477,6 +477,7 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 
 	spin_lock_bh(&dev->dev_lock);
 	pr_dlm->reserved_by_nodeid = be32_to_cpu(lvb->reserved_by_nodeid);
+	pr_dlm->res_generation = be32_to_cpu(lvb->res_generation);
 	if (dev->reserved_by &&
 	    pr_dlm->reserved_by_nodeid != pr_dlm->local_nodeid) {
 		PRINT_WARNING("%s: dropping SPC-2 reservation for %s (due to split-brain ?) because node %d holds a reservation",
@@ -717,6 +718,7 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 
 	spin_lock_bh(&dev->dev_lock);
 	lvb->reserved_by_nodeid = cpu_to_be32(pr_dlm->reserved_by_nodeid);
+	lvb->res_generation = cpu_to_be32(pr_dlm->res_generation);
 	spin_unlock_bh(&dev->dev_lock);
 }
 
@@ -771,7 +773,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	scst_pr_write_lock(dev);
 
 	nr_registrants = scst_pr_num_regs(dev);
-	lvb->version = 1;
+	lvb->version = SCST_PR_LVB_VERSION;
 	lvb->pr_is_set = dev->pr_is_set;
 	lvb->pr_type = dev->pr_type;
 	lvb->pr_scope = dev->pr_scope;
@@ -1002,6 +1004,11 @@ int scst_dlm_update_nodeids(struct scst_pr_dlm_data *pr_dlm)
 	ret = -ENOMEM;
 	if (!entries)
 		goto out;
+	/* An empty scan cannot even account for the local node. */
+	if (!*entries) {
+		ret = -EINVAL;
+		goto out;
+	}
 	for (p = entries; *p; p += strlen(p) + 1)
 		num_nodes++;
 	new = krealloc(pr_dlm->nodeid, sizeof(*pr_dlm->nodeid) * num_nodes,
@@ -1034,10 +1041,11 @@ out:
  * Toggle all non-local DLM locks with name format @fmt from NL to PR and back
  * to NL.
  */
-static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
+static bool scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 				dlm_lockspace_t *ls, const char *fmt)
 {
 	struct scst_lksb lksb;
+	bool success = true;
 	int i, res;
 	char lock_name[32];
 
@@ -1052,13 +1060,16 @@ static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 		lksb.lksb.sb_lkid = 0;
 		res = scst_dlm_lock_wait(ls, DLM_LOCK_PR, &lksb, 0,
 					 lock_name, NULL);
-		if (res < 0)
+		if (res < 0) {
+			success = false;
 			PRINT_WARNING("Locking %s.%s failed (%d)",
 				      pr_dlm->dev->virt_name, lock_name, res);
+		}
 		if (!lksb.lksb.sb_lkid)
 			continue;
 		scst_dlm_remove_lock(ls, &lksb, lock_name);
 	}
+	return success;
 }
 
 /*
@@ -1123,12 +1134,16 @@ static void scst_dlm_remove_locks(struct scst_pr_dlm_data *pr_dlm,
  * update the local state information from the DLM lock value blocks. The
  * caller must hold PR_LOCK in EX mode.
  */
-static void scst_trigger_reread_lvb(struct scst_pr_dlm_data *const pr_dlm,
+static bool scst_trigger_reread_lvb(struct scst_pr_dlm_data *const pr_dlm,
 				    dlm_lockspace_t *ls)
 {
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	bool success;
+
+	/* Always finish the handshake for peers that did receive the pre-update. */
+	success = scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	success &= scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+	success &= scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	return success;
 }
 
 /*
@@ -1347,7 +1362,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	case 0:
 		scst_copy_to_dlm(dev, ls);
 		break;
-	case 1:
+	case SCST_PR_LVB_VERSION:
 		res = scst_copy_from_dlm(dev, ls, &modified_lvb);
 		break;
 	default:
@@ -1407,24 +1422,30 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
  * DLM assigns an ID before it grants PR_LOCK. In particular a LUN reset
  * can time out while the holder is waiting for the task management thread
  * to run an abort. Do not wait on the holder's ls_mutex after cancellation.
- * Record the owner only once both locks have been granted.
  */
+static bool scst_dlm_lock_pr(struct scst_pr_dlm_data *pr_dlm, struct scst_lksb *pr_lksb)
+{
+	dlm_lockspace_t *ls = pr_dlm->ls;
+
+	memset(pr_lksb, 0, sizeof(*pr_lksb));
+	if (!ls || scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL) < 0)
+		return false;
+	mutex_lock(&pr_dlm->ls_mutex);
+	return true;
+}
+
 static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_lksb,
 				  bool notify)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	dlm_lockspace_t *ls = get_lockspace(dev);
+	dlm_lockspace_t *ls;
 	int res;
 
-	memset(pr_lksb, 0, sizeof(*pr_lksb));
-
-	if (!ls)
-		return;
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
-	if (res < 0)
+	get_lockspace(dev);
+	if (!scst_dlm_lock_pr(pr_dlm, pr_lksb))
 		return;
 
-	mutex_lock(&pr_dlm->ls_mutex);
+	ls = pr_dlm->ls;
 	if (notify) {
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
@@ -1439,6 +1460,24 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 		return;
 	}
 	pr_lksb->pr_dlm = pr_dlm;
+}
+
+/* A peer may have published a reservation change but failed to notify us. */
+static void scst_dlm_read_reservation(struct scst_device *dev)
+{
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
+	const struct pr_lvb *lvb = (void *)pr_dlm->lvb;
+	u32 holder = be32_to_cpu(lvb->reserved_by_nodeid);
+
+	lockdep_assert_held(&dev->dev_lock);
+	if (!scst_dlm_valid_reservation_lvb(pr_dlm))
+		return;
+	if (holder != pr_dlm->local_nodeid)
+		dev->reserved_by = NULL;
+	else if (!dev->reserved_by)
+		holder = 0;
+	pr_dlm->res_generation = be32_to_cpu(lvb->res_generation);
+	pr_dlm->reserved_by_nodeid = holder;
 }
 
 static void scst_dlm_pr_write_lock(struct scst_device *dev,
@@ -1489,6 +1528,14 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 	if (pr_lksb->pr_dlm)
 		scst_pr_read_lock(dev);
 	spin_lock_bh(&dev->dev_lock);
+	dev->pr_dlm->res_locked = !!pr_lksb->pr_dlm;
+	if (pr_lksb->pr_dlm)
+		scst_dlm_read_reservation(dev);
+}
+
+static void scst_dlm_schedule_release(struct scst_pr_dlm_data *pr_dlm, unsigned long delay)
+{
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, delay);
 }
 
 static void scst_dlm_res_unlock(struct scst_device *dev,
@@ -1498,26 +1545,136 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = pr_dlm->ls;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
-	bool update_lvb;
+	bool pending = pr_dlm->release_nodeid != 0;
+	bool update_lvb = pr_lksb->pr_dlm &&
+			  (be32_to_cpu(lvb->reserved_by_nodeid) != pr_dlm->reserved_by_nodeid ||
+			   be32_to_cpu(lvb->res_generation) != pr_dlm->res_generation);
 
 	spin_unlock_bh(&dev->dev_lock);
-
-	if (!pr_lksb->pr_dlm)
+	if (!pr_lksb->pr_dlm) {
+		/* Neither reset nor session teardown can return BUSY. */
+		if (pending && ls)
+			scst_dlm_schedule_release(pr_dlm, 0);
 		return;
-
-	update_lvb = (be32_to_cpu(lvb->reserved_by_nodeid) !=
-		      pr_dlm->reserved_by_nodeid);
+	}
 
 	scst_pr_read_unlock(dev);
 	if (update_lvb)
 		scst_copy_to_dlm(dev, ls);
 	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	if (update_lvb) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		bool success = !scst_dlm_update_nodeids(pr_dlm);
+
+		/* Notify known peers even if we have to retry the scan. */
+		success &= scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+		success &= scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		if (!success) {
+			pr_dlm->reread_pending = true;
+			scst_dlm_schedule_release(pr_dlm, HZ);
+		}
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+}
+
+/* Every attached peer retains at least CR. Only probe while detaching under PR_LOCK. */
+static bool scst_dlm_last_node(struct scst_pr_dlm_data *pr_dlm)
+{
+	return !scst_dlm_lock_wait(pr_dlm->ls, DLM_LOCK_EX, &pr_dlm->data_lksb,
+				   DLM_LKF_CONVERT | DLM_LKF_NOQUEUE, PR_DATA_LOCK, NULL);
+}
+
+/*
+ * PR_LOCK and PW exclude the next reservation. A cancelled reset may
+ * have observed a remote holder that has since released and reacquired
+ * the device. Match the reservation lifetime, not just its node.
+ * Once published, only retry the reread under PR_LOCK. A replacement
+ * reservation may already be in the LVB by then.
+ */
+static bool scst_dlm_finish_release(struct scst_pr_dlm_data *pr_dlm, bool cleanup)
+{
+	struct scst_device *dev = pr_dlm->dev;
+	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
+	dlm_lockspace_t *ls = pr_dlm->ls;
+	bool release, pending;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	spin_lock_bh(&dev->dev_lock);
+	pending = pr_dlm->release_nodeid != 0;
+	spin_unlock_bh(&dev->dev_lock);
+	if (!pending)
+		goto notify;
+
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+			       DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL) < 0)
+		return false;
+	if ((pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) ||
+	    lvb->version != SCST_PR_LVB_VERSION) {
+		scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+		if (cleanup && scst_dlm_last_node(pr_dlm))
+			return true;
+		/*
+		 * A peer may have joined without changing the LVB. Try cached
+		 * peers if the scan fails and rescan on the next release attempt.
+		 */
+		scst_dlm_update_nodeids(pr_dlm);
+		scst_trigger_lvb_update(pr_dlm, ls);
+		return false;
+	}
+
+	spin_lock_bh(&dev->dev_lock);
+	release = !dev->reserved_by &&
+		  pr_dlm->release_nodeid == be32_to_cpu(lvb->reserved_by_nodeid) &&
+		  pr_dlm->release_generation == be32_to_cpu(lvb->res_generation);
+	if (release)
+		lvb->reserved_by_nodeid = 0;
+	pr_dlm->release_nodeid = 0;
+	spin_unlock_bh(&dev->dev_lock);
+
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, release);
+
+	/* Keep enforcing a remote reservation until the downgrade completes. */
+	spin_lock_bh(&dev->dev_lock);
+	if (!dev->reserved_by && !pr_dlm->release_nodeid) {
+		pr_dlm->reserved_by_nodeid = be32_to_cpu(lvb->reserved_by_nodeid);
+		pr_dlm->res_generation = be32_to_cpu(lvb->res_generation);
+	}
+	spin_unlock_bh(&dev->dev_lock);
+	if (release)
+		pr_dlm->reread_pending = true;
+
+notify:
+	/*
+	 * A peer can import the old holder without changing the LVB or
+	 * notifying us. A reread using only cached node IDs cannot
+	 * acknowledge the release.
+	 */
+	if (pr_dlm->reread_pending && scst_dlm_update_nodeids(pr_dlm) < 0) {
+		if (cleanup && scst_dlm_last_node(pr_dlm))
+			return true;
+		scst_trigger_reread_lvb(pr_dlm, ls);
+		return false;
+	}
+	if (pr_dlm->reread_pending)
+		pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
+	return !pr_dlm->reread_pending;
+}
+
+static void scst_dlm_release_work(struct work_struct *work)
+{
+	struct scst_pr_dlm_data *pr_dlm = container_of(work, struct scst_pr_dlm_data,
+						      release_work.work);
+	struct scst_lksb pr_lksb;
+
+	if (scst_dlm_lock_pr(pr_dlm, &pr_lksb)) {
+		bool done = scst_dlm_finish_release(pr_dlm, false);
+
+		mutex_unlock(&pr_dlm->ls_mutex);
+		scst_dlm_remove_lock(pr_dlm->ls, &pr_lksb, PR_LOCK);
+		if (done)
+			return;
+	}
+	scst_dlm_schedule_release(pr_dlm, HZ);
 }
 
 /*
@@ -1547,8 +1704,19 @@ static bool scst_dlm_is_not_rsv_holder(struct scst_device *dev,
 
 static void scst_dlm_reserve(struct scst_device *dev, struct scst_session *sess)
 {
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
+
+	if (!sess && !pr_dlm->res_locked && pr_dlm->ls && pr_dlm->reserved_by_nodeid) {
+		pr_dlm->release_nodeid = pr_dlm->reserved_by_nodeid;
+		pr_dlm->release_generation = pr_dlm->res_generation;
+		/* A local disconnect must drop its session reference now. */
+		if (!dev->reserved_by)
+			return;
+	}
+	if (sess && !dev->reserved_by)
+		pr_dlm->res_generation++;
 	dev->reserved_by = sess;
-	dev->pr_dlm->reserved_by_nodeid = sess ? dev->pr_dlm->local_nodeid : 0;
+	pr_dlm->reserved_by_nodeid = sess ? pr_dlm->local_nodeid : 0;
 }
 
 static void scst_dlm_pre_bast(void *bastarg, int mode)
@@ -1830,6 +1998,7 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
 	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
 	pr_dlm->latest_lscr_attempt = jiffies - 100 * HZ;
+	INIT_DELAYED_WORK(&pr_dlm->release_work, scst_dlm_release_work);
 
 	pr_dlm->cl_dev_id = kstrdup(cl_dev_id, GFP_KERNEL);
 	if (!pr_dlm->cl_dev_id)
@@ -1864,18 +2033,28 @@ err_free:
 	goto out;
 }
 
-/* Even a drained timeout leaves us without exclusion. */
+/*
+ * A flushed worker can have queued another attempt. After cancelling
+ * the timer, take over any pending release before dropping the data lock.
+ * Return with PR_LOCK and ls_mutex held for detachment.
+ */
 static void scst_dlm_lock_for_cleanup(struct scst_pr_dlm_data *pr_dlm, struct scst_lksb *pr_lksb)
 {
 	dlm_lockspace_t *ls = pr_dlm->ls;
 
 	for (;;) {
-		memset(pr_lksb, 0, sizeof(*pr_lksb));
-		if (!scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL))
-			break;
-		schedule_timeout_uninterruptible(HZ);
+		if (!scst_dlm_lock_pr(pr_dlm, pr_lksb)) {
+			schedule_timeout_uninterruptible(HZ);
+			continue;
+		}
+		if (scst_dlm_finish_release(pr_dlm, true))
+			return;
+
+		/* A conflicting writer may need PR_LOCK to detach. */
+		mutex_unlock(&pr_dlm->ls_mutex);
+		scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+		schedule_timeout_uninterruptible(HZ / 10);
 	}
-	mutex_lock(&pr_dlm->ls_mutex);
 }
 
 /*
@@ -1901,6 +2080,9 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		return;
 	ls = pr_dlm->ls;
 	if (ls) {
+		/* No more producers. Finish a pending release before detaching. */
+		flush_delayed_work(&pr_dlm->release_work);
+		cancel_delayed_work_sync(&pr_dlm->release_work);
 		scst_dlm_lock_for_cleanup(pr_dlm, &pr_lksb);
 		scst_dlm_remove_locks(pr_dlm, ls);
 		pr_dlm->ls = NULL;
