@@ -1136,12 +1136,7 @@ static int scst_register_device(struct scsi_device *scsidp)
 	dev->scsi_dev = scsidp;
 
 	/* For target ports that function as forwarding source. */
-	res = scst_pr_set_file_name(dev, NULL, "%s/%s", SCST_PR_DIR,
-				    dev->virt_name);
-	if (res != 0)
-		goto out_free_dev;
-
-	res = scst_pr_init_dev(dev);
+	res = scst_pr_set_file_name(dev, "%s/%s", SCST_PR_DIR, dev->virt_name);
 	if (res != 0)
 		goto out_pr_clear_dev;
 
@@ -1433,12 +1428,7 @@ int scst_register_virtual_device_node(struct scst_dev_type *dev_handler, const c
 		scst_virt_dev_last_id = 1;
 	}
 
-	res = scst_pr_set_file_name(dev, NULL, "%s/%s", SCST_PR_DIR,
-				    dev->virt_name);
-	if (res != 0)
-		goto out_free_dev;
-
-	res = scst_pr_init_dev(dev);
+	res = scst_pr_set_file_name(dev, "%s/%s", SCST_PR_DIR, dev->virt_name);
 	if (res != 0)
 		goto out_pr_clear_dev;
 
