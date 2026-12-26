@@ -15793,6 +15793,13 @@ static int scst_write_backup(struct file *file, const void *buf, size_t len)
 
 int scst_backup_file(const char *src, const char *dest)
 {
+	return scst_backup_file_checked(src, dest, 0, NULL);
+}
+
+/* Skip rejected images before opening the destination. Propagate all I/O errors. */
+int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
+			     bool (*valid)(const u8 *buf, size_t len))
+{
 	int res = 0;
 	loff_t file_size, pos;
 	u8 *buf = NULL, first;
@@ -15817,6 +15824,9 @@ int scst_backup_file(const char *src, const char *dest)
 		goto out;
 	}
 
+	if (limit && file_size >= limit)
+		goto out;
+
 	file_src = scst_filp_open(src, O_RDONLY, 0);
 	if (IS_ERR(file_src)) {
 		res = PTR_ERR(file_src);
@@ -15836,6 +15846,11 @@ int scst_backup_file(const char *src, const char *dest)
 	if (res != file_size) {
 		res = res < 0 ? res : -EIO;
 		PRINT_ERROR("Unable to read file '%s' - error %d", src, res);
+		goto out_close;
+	}
+
+	if (valid && !valid(buf, file_size)) {
+		res = 0;
 		goto out_close;
 	}
 

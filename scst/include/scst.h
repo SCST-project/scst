@@ -3074,6 +3074,8 @@ struct scst_device {
 	 */
 	char *pr_file_name;
 	char *pr_file_name1;
+	/* Revalidate the primary before rotating this pair after recovery. */
+	bool pr_loaded_from_backup;
 
 	/**************************************************************/
 

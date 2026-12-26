@@ -717,6 +717,8 @@ void scst_pr_cleanup(struct scst_device *dev);
 void scst_vfs_unlink_and_put(struct path *path);
 
 int scst_backup_file(const char *src, const char *dest);
+int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
+			     bool (*valid)(const u8 *buf, size_t len));
 
 struct scst_cmd *__scst_create_prepare_internal_cmd(const u8 *cdb, unsigned int cdb_len,
 						    enum scst_cmd_queue_type queue_type,
