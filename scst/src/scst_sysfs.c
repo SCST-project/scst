@@ -3275,7 +3275,7 @@ static int
 scst_dev_sysfs_pr_file_name_process_store(struct scst_sysfs_work_item *work)
 {
 	struct scst_device *dev = work->dev;
-	char *pr_file_name = work->buf, *prev = NULL;
+	char *pr_file_name = work->buf;
 	int res;
 
 	res = mutex_lock_interruptible(&scst_mutex);
@@ -3296,21 +3296,9 @@ scst_dev_sysfs_pr_file_name_process_store(struct scst_sysfs_work_item *work)
 	if (strcmp(dev->pr_file_name, pr_file_name) == 0)
 		goto unlock_dev_pr;
 
-	res = scst_pr_set_file_name(dev, &prev, "%s", pr_file_name);
-	if (res != 0)
-		goto unlock_dev_pr;
-
-	res = scst_pr_init_dev(dev);
-	if (res != 0) {
-		PRINT_ERROR("%s: loading PR from %s failed (%d) - restoring %s",
-			    dev->virt_name, dev->pr_file_name, res,
-			    prev ? : "");
-		scst_pr_set_file_name(dev, NULL, "%s", prev);
-		scst_pr_init_dev(dev);
-		goto unlock_dev_pr;
-	}
-
-	dev->pr_file_name_is_set = !work->default_val;
+	res = scst_pr_set_file_name(dev, "%s", pr_file_name);
+	if (!res)
+		dev->pr_file_name_is_set = !work->default_val;
 
 unlock_dev_pr:
 	mutex_unlock(&dev->dev_pr_mutex);
@@ -3320,7 +3308,6 @@ unlock_scst:
 
 out:
 	kobject_put(&dev->dev_kobj);
-	kfree(prev);
 
 	return res;
 }
