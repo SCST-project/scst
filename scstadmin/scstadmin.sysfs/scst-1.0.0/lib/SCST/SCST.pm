@@ -2383,6 +2383,9 @@ sub deviceAttributes {
 	foreach my $attribute (readdir($pHandle)) {
 		next if ($attribute eq '.' || $attribute eq '..' ||
 			 $attribute eq SCST_MGMT_IO || $attribute eq 'uevent');
+		# pr_state is a multi-line snapshot. Treating its version line
+		# as a device setting can clear the reservation on reapply.
+		next if ($attribute eq 'pr_state');
 		my $pPath = make_path(SCST_DEVICES_DIR(), $device, $attribute);
 		my $mode = (stat($pPath))[2];
 
@@ -4000,6 +4003,22 @@ sub closeDevice {
 	return SCST_C_FATAL_ERROR;
 }
 
+# Only the explicit -set_dev_attr command can request a snapshot restore.
+sub restorePrState {
+	my ($self, $device, $snapshot) = @_;
+	my $open = $self->deviceOpen($device);
+	return SCST_C_DEV_NO_DEVICE unless $open;
+	return $open if $open != TRUE;
+
+	# Even an empty snapshot has a generation. Writing the version line
+	# alone can clear all registrations.
+	return SCST_C_DEV_BAD_ATTRIBUTES
+	  unless defined($snapshot) && length($snapshot) < sysconf(_SC_PAGESIZE) &&
+		 $snapshot =~ /\Aversion 1\ngeneration ([0-9]+)(?:\n|\z)/ && $1 <= 0xffffffff &&
+		 index($snapshot, "\0") < 0;
+	return $self->setDeviceAttribute($device, 'pr_state', $snapshot);
+}
+
 sub setDeviceAttribute {
 	my $self = shift;
 	my $device = shift;
@@ -4019,6 +4038,8 @@ sub setDeviceAttribute {
 			$bytes = _syswrite($io, $cmd, length($cmd));
 		}
 		close $io;
+		return SCST_C_DEV_SETATTR_FAIL
+		  if ($attribute eq 'pr_state' && $bytes > 0 && $bytes != length($cmd));
 		return FALSE if ($self->{'debug'} || $bytes > 0);
 	}
 

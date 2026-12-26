@@ -181,6 +181,14 @@ Set the value of one or more device handler attributes.
 .TP
 .B -set_dev_attr <device> -attributes <p=v,...>
 Set the value of one or more device attributes.
+To restore persistent reservations, pass the complete multi-line
+.B pr_state
+snapshot including the generation.
+Set
+.B pr_file_name
+in a separate command before restoring the snapshot.
+Changing the file reloads the reservation state, so specifying both
+attributes in one command is an error.
 .TP
 .B -set_dgrp_attr <dgrp> -attributes <p=v,...>
 Set the value of one or more ALUA device group attributes.
