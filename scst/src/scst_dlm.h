@@ -20,6 +20,7 @@
 #define __SCST_PRES_DLM_H
 
 #include <linux/dlm.h>
+#include <linux/llist.h>
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 
@@ -66,6 +67,15 @@ struct scst_pr_dlm_data {
 
 	/* Mutex that protects the lock status blocks. */
 	struct mutex ls_mutex;
+
+	/* Serializes new lock IDs with cancellation and probes, never AST waits. */
+	struct mutex request_mutex;
+	struct hlist_head pending;
+
+	/* Only the holder of PR_LOCK and ls_mutex owns the command waiter. */
+	struct scst_dlm_waiter *command;
+	/* A timed-out command cannot take ls_mutex to leave its waiter here. */
+	struct llist_head retired;
 
 	/*
 	 * Pointer to the DLM lockspace that contains the persistent

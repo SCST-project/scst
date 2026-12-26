@@ -59,6 +59,17 @@ struct scst_dlm_rem_ua {
 	struct list_head rem_ua_list_entry;
 };
 
+struct scst_dlm_waiter {
+	struct scst_lksb lock;
+	dlm_lockspace_t *ls;
+	struct work_struct work;
+	struct llist_node entry;
+};
+
+static int scst_dlm_acquire_waiter(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls,
+				   int mode, const char *name, struct scst_dlm_waiter **owner);
+static void scst_dlm_release_waiter(struct scst_dlm_waiter *waiter, const char *name);
+
 static void scst_pr_dlm_cleanup(struct scst_device *dev);
 static void scst_dlm_pre_bast(void *bastarg, int mode);
 static void scst_dlm_post_bast(void *bastarg, int mode);
@@ -153,43 +164,157 @@ static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 			scst_dlm_ast, lksb, bast);
 }
 
+static int scst_dlm_submit_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
+				int flags, const char *name, void (*bast)(void *, int))
+{
+	return dlm_lock(ls, mode, &lock->lksb, flags, (void *)name, name ? strlen(name) : 0,
+			0, scst_dlm_ast, lock, bast);
+}
+
+/*
+ * DLM can recycle an ID before it delivers the cancellation AST. Invalidate
+ * the old request before a probe can convert the new owner's grant to NL.
+ * Cover every new lock in the lockspace, including registrant and UA locks.
+ * Neither a command nor the reaper may wait for an AST under request_mutex.
+ */
+static int scst_dlm_new_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock, int flags,
+			     const char *name, void (*bast)(void *, int))
+{
+	struct scst_pr_dlm_data *pr_dlm = lock->pr_dlm;
+	struct scst_lksb *old;
+	int res;
+
+	mutex_lock(&pr_dlm->request_mutex);
+	res = scst_dlm_submit_lock(ls, mode, lock, flags, name, bast);
+	if (!res) {
+		hlist_for_each_entry(old, &pr_dlm->pending, pending) {
+			if (old->lksb.sb_lkid == lock->lksb.sb_lkid) {
+				hlist_del_init(&old->pending);
+				break;
+			}
+		}
+		hlist_add_head(&lock->pending, &pr_dlm->pending);
+	}
+	mutex_unlock(&pr_dlm->request_mutex);
+	return res;
+}
+
+static void scst_dlm_forget_request(struct scst_lksb *lock)
+{
+	mutex_lock(&lock->pr_dlm->request_mutex);
+	hlist_del_init(&lock->pending);
+	mutex_unlock(&lock->pr_dlm->request_mutex);
+}
+
+static int scst_dlm_cancel(dlm_lockspace_t *ls, struct scst_lksb *lock, int flags)
+{
+	int cancel = DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK);
+	int res = -ENOENT;
+
+	if (flags & DLM_LKF_CONVERT)
+		return scst_dlm_unlock(ls, lock, cancel);
+
+	mutex_lock(&lock->pr_dlm->request_mutex);
+	if (!hlist_unhashed(&lock->pending))
+		res = scst_dlm_unlock(ls, lock, cancel);
+	mutex_unlock(&lock->pr_dlm->request_mutex);
+	return res;
+}
+
+static int scst_dlm_probe(dlm_lockspace_t *ls, struct scst_lksb *lock, void (*bast)(void *, int))
+{
+	int res = -ENOENT;
+
+	mutex_lock(&lock->pr_dlm->request_mutex);
+	if (!hlist_unhashed(&lock->pending))
+		res = scst_dlm_drop_grant(ls, lock, bast);
+	mutex_unlock(&lock->pr_dlm->request_mutex);
+	return res;
+}
+
 /*
  * A grant can win the race with cancellation. Only a new request can
  * be abandoned. A conversion must preserve the caller's existing lock
- * and report the actual mode change.
+ * and report the actual mode change. Only private PR_LOCK and notification
+ * waiters can outlive the caller after -EINPROGRESS.
  */
-static int scst_dlm_wait_for_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb, int flags,
-				   void (*bast)(void *, int), unsigned long timeout)
+static int scst_dlm_wait_for_grant(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb,
+				   int flags, void (*bast)(void *, int), unsigned long timeout)
 {
-	int cancel = DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK);
 	int res;
 
 	if (!wait_for_completion_timeout(&lksb->completion, timeout)) {
-		res = scst_dlm_unlock(ls, lksb, cancel);
+		res = scst_dlm_cancel(ls, lksb, flags);
 		timeout = min_t(unsigned long, timeout, 10 * HZ);
 		while (!wait_for_completion_timeout(&lksb->completion, timeout)) {
+			int probe;
+
 			PRINT_WARNING("Waiting for DLM lock %08x after cancellation (res=%d)",
 				      lksb->lksb.sb_lkid, res);
-			/*
-			 * A failed send leaves CANCEL set. DLM rejects a retry
-			 * and a queued request cannot convert to NL. Force the
-			 * new request off the queue even if it never got a grant.
-			 */
-			if (!(flags & DLM_LKF_CONVERT) &&
-			    (res == -ENOBUFS || !scst_dlm_drop_grant(ls, lksb, bast))) {
-				scst_dlm_force_unlock_and_drain(ls, lksb, NULL);
-				lksb->lksb.sb_lkid = 0;
-				return -ETIMEDOUT;
+			if (!(flags & DLM_LKF_CONVERT)) {
+				/* A failed send leaves CANCEL set even on a queued lock. */
+				if (res == -ENOBUFS)
+					goto abandon;
+				probe = scst_dlm_probe(ls, lksb, bast);
+				if (!probe)
+					goto abandon;
+				/*
+				 * DLM can accept CANCEL before the request reply and
+				 * then fail to send it. Only a PR_LOCK waiter can
+				 * leave a busy request to the reaper. Notifications
+				 * must stay ordered until the request is gone.
+				 */
+				if (mode == DLM_LOCK_EX && !flags && !bast && probe == -EBUSY) {
+					if (try_wait_for_completion(&lksb->completion))
+						break;
+					return -EINPROGRESS;
+				}
+				/* A vanished ID can still have a queued cancellation AST. */
+				if (probe == -ENOENT && !flags && !bast &&
+				    (mode == DLM_LOCK_EX || mode == DLM_LOCK_PR)) {
+					if (try_wait_for_completion(&lksb->completion))
+						break;
+					scst_dlm_forget_request(lksb);
+					lksb->lksb.sb_lkid = 0;
+					return -EINPROGRESS;
+				}
 			}
 			if (res < 0 && res != -ENOBUFS)
-				res = scst_dlm_unlock(ls, lksb, cancel);
+				res = scst_dlm_cancel(ls, lksb, flags);
 		}
 	}
 
-	res = lksb->lksb.sb_status;
-	/* A failed new request leaves no lock. A conversion keeps the old mode. */
-	if (res < 0 && !(flags & DLM_LKF_CONVERT))
-		lksb->lksb.sb_lkid = 0;
+	return lksb->lksb.sb_status;
+
+abandon:
+	scst_dlm_force_unlock_and_drain(ls, lksb, NULL);
+	return -ETIMEDOUT;
+}
+
+static int scst_dlm_lock_wait_timeout(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
+				      int flags, const char *name, void (*bast)(void *, int),
+				      unsigned long timeout)
+{
+	int res;
+
+	init_completion(&lock->completion);
+	if (flags & DLM_LKF_CONVERT) {
+		res = scst_dlm_submit_lock(ls, mode, lock, flags, name, bast);
+		if (res < 0)
+			return res;
+		return scst_dlm_wait_for_grant(ls, mode, lock, flags, bast, timeout);
+	}
+
+	res = scst_dlm_new_lock(ls, mode, lock, flags, name, bast);
+	if (!res) {
+		res = scst_dlm_wait_for_grant(ls, mode, lock, flags, bast, timeout);
+		if (res == -EINPROGRESS)
+			return res;
+		scst_dlm_forget_request(lock);
+	}
+	/* DLM can assign an ID before rejecting a new request. */
+	if (res < 0)
+		lock->lksb.sb_lkid = 0;
 	return res;
 }
 
@@ -206,20 +331,8 @@ SCST_KUNIT_VISIBLE
 int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
 		       const char *name, void (*bast)(void *, int))
 {
-	int res;
-
 	SCST_KUNIT_REDIRECT(scst_dlm_lock_wait, ls, mode, lksb, flags, name, bast);
-	init_completion(&lksb->completion);
-	res = dlm_lock(ls, mode, &lksb->lksb, flags,
-		       (void *)name, name ? strlen(name) : 0, 0,
-			    scst_dlm_ast, lksb, bast);
-	if (res < 0) {
-		/* DLM can assign an ID before rejecting a new request. */
-		if (!(flags & DLM_LKF_CONVERT))
-			lksb->lksb.sb_lkid = 0;
-		return res;
-	}
-	return scst_dlm_wait_for_grant(ls, lksb, flags, bast, 60 * HZ);
+	return scst_dlm_lock_wait_timeout(ls, mode, lksb, flags, name, bast, 60 * HZ);
 }
 
 /* Number of persistent reservation registrants. */
@@ -372,6 +485,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
 		reg_lvb = (struct pr_reg_lvb *)(reg_lvb_content + i * PR_DLM_LVB_LEN);
+		reg_lksb[i].pr_dlm = pr_dlm;
 		reg_lksb[i].lksb.sb_lvbptr = (void *)reg_lvb;
 		res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg_lksb[i],
 					 DLM_LKF_VALBLK, reg_name, NULL);
@@ -578,6 +692,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 		if (reg->dlm_idx < 0) {
 			int i = scst_get_available_dlm_idx(dev);
 
+			reg->lksb.pr_dlm = pr_dlm;
 			snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
 			if (scst_dlm_lock_wait(ls, DLM_LOCK_NL,
 					       &reg->lksb, 0, reg_name, NULL)
@@ -841,25 +956,23 @@ out:
 static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 				dlm_lockspace_t *ls, const char *fmt)
 {
-	struct scst_lksb lksb;
+	struct scst_dlm_waiter *waiter;
 	int i, res;
 	char lock_name[32];
 
-	memset(&lksb, 0, sizeof(lksb));
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+
 	for (i = 0; i < pr_dlm->participants; i++) {
 		if (pr_dlm->nodeid[i] == pr_dlm->local_nodeid)
 			continue;
 		/* Preserve the signed node-ID representation in existing lock names. */
 		snprintf(lock_name, sizeof(lock_name), fmt, (int)pr_dlm->nodeid[i]);
-		lksb.lksb.sb_lkid = 0;
-		res = scst_dlm_lock_wait(ls, DLM_LOCK_PR, &lksb, 0,
-					 lock_name, NULL);
+		res = scst_dlm_acquire_waiter(pr_dlm, ls, DLM_LOCK_PR, lock_name, &waiter);
 		if (res < 0)
 			PRINT_WARNING("Locking %s.%s failed (%d)",
 				      pr_dlm->dev->virt_name, lock_name, res);
-		if (!lksb.lksb.sb_lkid)
-			continue;
-		scst_dlm_remove_lock(ls, &lksb, lock_name);
+		else
+			scst_dlm_release_waiter(waiter, lock_name);
 	}
 }
 
@@ -993,7 +1106,7 @@ out:
 	kfree(argv[0]);
 }
 
-static void release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
+static int scst_dlm_release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
 {
 	int res;
 
@@ -1016,6 +1129,100 @@ static void release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
 	}
 	if (res == 0)
 		PRINT_INFO("released lockspace for %s", cl_dev_id);
+	return res;
+}
+
+/*
+ * A busy probe cannot distinguish a queued waiter from an in-flight
+ * cancellation. Let the holder finish its abort on scsi_tm. Only unlock
+ * after a grant AST or an accepted conversion proves we own the lock.
+ */
+static void scst_dlm_reap_waiter(dlm_lockspace_t *ls, struct scst_lksb *lock, unsigned long timeout)
+{
+	for (;;) {
+		int res;
+
+		if (wait_for_completion_timeout(&lock->completion, timeout)) {
+			if (lock->lksb.sb_status < 0)
+				goto out;
+			break;
+		}
+		res = scst_dlm_probe(ls, lock, NULL);
+		if (res == -ENOENT)
+			goto out;
+		if (!res)
+			break;
+	}
+	scst_dlm_force_unlock_and_drain(ls, lock, PR_LOCK);
+out:
+	scst_dlm_forget_request(lock);
+}
+
+static void scst_dlm_reap_work(struct work_struct *work)
+{
+	struct scst_dlm_waiter *waiter = container_of(work, struct scst_dlm_waiter, work);
+
+	scst_dlm_reap_waiter(waiter->ls, &waiter->lock, HZ);
+}
+
+/* Finish using ls before shutdown, but keep AST storage until DLM has drained it. */
+static void scst_dlm_release_waiters(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+{
+	struct llist_node *retired = llist_del_all(&pr_dlm->retired);
+	struct scst_dlm_waiter *waiter, *tmp;
+
+	llist_for_each_entry(waiter, retired, entry)
+		flush_work(&waiter->work);
+	if (scst_dlm_release_lockspace(ls, pr_dlm->cl_dev_id))
+		return;
+	llist_for_each_entry_safe(waiter, tmp, retired, entry)
+		kfree(waiter);
+}
+
+/*
+ * A cancellation can remove the lock ID before its AST runs, or lose
+ * the AST altogether. Retain the status block until lockspace shutdown
+ * in either case. Only a request with a live ID needs a reaper.
+ */
+static int scst_dlm_acquire_waiter(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls,
+				   int mode, const char *name, struct scst_dlm_waiter **owner)
+{
+	struct scst_dlm_waiter *waiter;
+	int res;
+
+	*owner = NULL;
+	/* Once a command has changed the LVB it cannot skip the final POST. */
+	waiter = kzalloc_obj(*waiter, GFP_KERNEL | (mode == DLM_LOCK_PR ? __GFP_NOFAIL : 0));
+	if (!waiter)
+		return -ENOMEM;
+	waiter->ls = ls;
+	waiter->lock.pr_dlm = pr_dlm;
+	res = scst_dlm_lock_wait(ls, mode, &waiter->lock, 0, name, NULL);
+	if (res == -EINPROGRESS) {
+		INIT_WORK(&waiter->work, scst_dlm_reap_work);
+		llist_add(&waiter->entry, &pr_dlm->retired);
+		if (waiter->lock.lksb.sb_lkid)
+			queue_work(system_unbound_wq, &waiter->work);
+		return -ETIMEDOUT;
+	}
+	if (res < 0) {
+		kfree(waiter);
+		return res;
+	}
+	*owner = waiter;
+	return 0;
+}
+
+static void scst_dlm_release_waiter(struct scst_dlm_waiter *waiter, const char *name)
+{
+	scst_dlm_remove_lock(waiter->ls, &waiter->lock, name);
+	kfree(waiter);
+}
+
+static int scst_dlm_acquire_pr(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls,
+			       struct scst_dlm_waiter **owner)
+{
+	return scst_dlm_acquire_waiter(pr_dlm, ls, DLM_LOCK_EX, PR_LOCK, owner);
 }
 
 /* Initialize DLM lockspace. */
@@ -1023,7 +1230,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls;
-	struct scst_lksb pr_lksb;
+	struct scst_dlm_waiter *waiter;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	char lsp_name[32], lock_name[32];
 	int res;
@@ -1081,9 +1288,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 
 	PRINT_INFO("Created DLM lockspace %s for %s", lsp_name, dev->virt_name);
 
-	memset(&pr_lksb, 0, sizeof(pr_lksb));
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK,
-				 NULL);
+	res = scst_dlm_acquire_pr(pr_dlm, ls, &waiter);
 	if (res < 0)
 		goto unlock_dlm_pr;
 
@@ -1155,7 +1360,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	else if (modified_lvb)
 		scst_trigger_reread_lvb(pr_dlm, ls);
 
-	scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
+	scst_dlm_release_waiter(waiter, PR_LOCK);
 
 	/*
 	 * Only store the lockspace pointer in pr_dlm->ls after the lockspace
@@ -1177,7 +1382,8 @@ out:
 release_lockspace:
 	scst_dlm_remove_locks(pr_dlm, ls);
 unlock_dlm_pr:
-	scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
+	if (waiter)
+		scst_dlm_release_waiter(waiter, PR_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
 
 	cancel_work_sync(&pr_dlm->copy_from_dlm_work);
@@ -1185,7 +1391,7 @@ unlock_dlm_pr:
 	cancel_work_sync(&pr_dlm->lvb_upd_work);
 	cancel_work_sync(&pr_dlm->reread_lvb_work);
 
-	release_lockspace(ls, pr_dlm->cl_dev_id);
+	scst_dlm_release_waiters(pr_dlm, ls);
 	goto out_unlock_ls_cr;
 }
 
@@ -1195,29 +1401,58 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
 	return dev->pr_is_set;
 }
 
+static void scst_dlm_unlock_command(struct scst_pr_dlm_data *pr_dlm)
+{
+	struct scst_dlm_waiter *waiter = pr_dlm->command;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	pr_dlm->command = NULL;
+	mutex_unlock(&pr_dlm->ls_mutex);
+	scst_dlm_release_waiter(waiter, PR_LOCK);
+}
+
+/*
+ * DLM assigns an ID before it grants PR_LOCK. In particular a LUN reset
+ * can time out while the holder is waiting for the task management thread
+ * to run an abort. Do not wait on the holder's ls_mutex after cancellation.
+ * Record the owner only once both locks have been granted.
+ */
+static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_lksb,
+				  bool notify)
+{
+	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
+	dlm_lockspace_t *ls = get_lockspace(dev);
+	struct scst_dlm_waiter *waiter;
+	int res;
+
+	memset(pr_lksb, 0, sizeof(*pr_lksb));
+	if (!ls)
+		return;
+
+	if (scst_dlm_acquire_pr(pr_dlm, ls, &waiter))
+		return;
+
+	mutex_lock(&pr_dlm->ls_mutex);
+	pr_dlm->command = waiter;
+	if (notify) {
+		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+	}
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
+	if (res < 0) {
+		if (notify)
+			scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		scst_dlm_unlock_command(pr_dlm);
+		return;
+	}
+	pr_lksb->pr_dlm = pr_dlm;
+}
+
 static void scst_dlm_pr_write_lock(struct scst_device *dev,
 				   struct scst_lksb *pr_lksb)
 {
-	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	dlm_lockspace_t *ls;
-
-	memset(pr_lksb, 0, sizeof(*pr_lksb));
-
-	ls = get_lockspace(dev);
-	if (!ls)
-		goto out;
-
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
-	if (pr_lksb->lksb.sb_lkid) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-		scst_dlm_lock_wait(ls, DLM_LOCK_PW,
-				   &pr_dlm->data_lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-				   PR_DATA_LOCK, NULL);
-	}
-
-out:
+	scst_dlm_lock_command(dev, pr_lksb, true);
 	/*
 	 * Note: invoking scst_copy_from_dlm(dev) here is not necessary
 	 * because that function is already invoked after joining the
@@ -1227,14 +1462,14 @@ out:
 }
 
 static void scst_dlm_pr_write_unlock(struct scst_device *dev,
-				     struct scst_lksb *pr_lksb)
+				     const struct scst_lksb *pr_lksb)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = pr_dlm->ls;
 
 	scst_pr_write_unlock(dev);
 
-	if (!pr_lksb->lksb.sb_lkid)
+	if (!pr_lksb->pr_dlm)
 		return;
 
 	scst_copy_to_dlm(dev, ls);
@@ -1242,7 +1477,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 			   NULL);
 	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+	scst_dlm_unlock_command(pr_dlm);
 }
 
 static bool scst_dlm_reserved(struct scst_device *dev)
@@ -1257,28 +1492,13 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 			      struct scst_lksb *pr_lksb)
 	__acquires(&dev->dev_lock)
 {
-	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	dlm_lockspace_t *ls;
-
 	WARN_ON_ONCE(in_hardirq() || irqs_disabled());
-	memset(pr_lksb, 0, sizeof(*pr_lksb));
-	ls = get_lockspace(dev);
-	if (!ls)
-		goto out;
-
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
-	if (pr_lksb->lksb.sb_lkid) {
-		scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-				   PR_DATA_LOCK, NULL);
-	}
-
-out:
+	scst_dlm_lock_command(dev, pr_lksb, false);
 	spin_lock_bh(&dev->dev_lock);
 }
 
 static void scst_dlm_res_unlock(struct scst_device *dev,
-				struct scst_lksb *pr_lksb)
+				const struct scst_lksb *pr_lksb)
 	__releases(&dev->dev_lock)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
@@ -1288,7 +1508,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 
 	spin_unlock_bh(&dev->dev_lock);
 
-	if (!pr_lksb->lksb.sb_lkid)
+	if (!pr_lksb->pr_dlm)
 		return;
 
 	update_lvb = (be32_to_cpu(lvb->reserved_by_nodeid) !=
@@ -1303,7 +1523,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	}
-	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+	scst_dlm_unlock_command(pr_dlm);
 }
 
 /*
@@ -1536,7 +1756,7 @@ static void scst_dlm_post_ast(void *astarg)
  */
 static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 {
-	struct scst_lksb lksb = {};
+	struct scst_dlm_waiter *waiter;
 	dlm_lockspace_t *ls;
 	int res;
 
@@ -1546,7 +1766,7 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 	if (!ls)
 		return;
 
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, &lksb, 0, PR_LOCK, NULL);
+	res = scst_dlm_acquire_pr(pr_dlm, ls, &waiter);
 	if (res >= 0) {
 		mutex_lock(&pr_dlm->ls_mutex);
 		if (pr_dlm->ls == ls) {
@@ -1557,7 +1777,8 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 		}
 		mutex_unlock(&pr_dlm->ls_mutex);
 	}
-	scst_dlm_remove_lock(ls, &lksb, PR_LOCK);
+	if (waiter)
+		scst_dlm_release_waiter(waiter, PR_LOCK);
 }
 
 /* Tell other nodes to refresh their local state from the lock value blocks. */
@@ -1609,6 +1830,10 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	pr_dlm->dev = dev;
 	mutex_init(&pr_dlm->ls_cr_mutex);
 	mutex_init(&pr_dlm->ls_mutex);
+	mutex_init(&pr_dlm->request_mutex);
+	INIT_HLIST_HEAD(&pr_dlm->pending);
+	pr_dlm->data_lksb.pr_dlm = pr_dlm;
+	init_llist_head(&pr_dlm->retired);
 	pr_dlm->data_lksb.lksb.sb_lvbptr = pr_dlm->lvb;
 	INIT_WORK(&pr_dlm->pre_join_work, scst_pre_join_work);
 	INIT_WORK(&pr_dlm->pre_upd_work, scst_pre_upd_work);
@@ -1667,25 +1892,21 @@ err_free:
 static void scst_pr_dlm_cleanup(struct scst_device *dev)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
+	struct scst_dlm_waiter *waiter;
 	dlm_lockspace_t *ls;
-	struct scst_lksb pr_lksb;
 
 	if (!pr_dlm)
 		return;
 	ls = pr_dlm->ls;
 	if (ls) {
 		/* Even a drained timeout leaves us without exclusion. */
-		for (;;) {
-			memset(&pr_lksb, 0, sizeof(pr_lksb));
-			if (!scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK, NULL))
-				break;
+		while (scst_dlm_acquire_pr(pr_dlm, ls, &waiter))
 			schedule_timeout_uninterruptible(HZ);
-		}
 		mutex_lock(&pr_dlm->ls_mutex);
 		scst_dlm_remove_locks(pr_dlm, ls);
 		pr_dlm->ls = NULL;
 		mutex_unlock(&pr_dlm->ls_mutex);
-		scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
+		scst_dlm_release_waiter(waiter, PR_LOCK);
 
 		if (pr_dlm->from_wq)
 			cancel_work_sync(&pr_dlm->copy_from_dlm_work);
@@ -1695,7 +1916,7 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 			cancel_work_sync(&pr_dlm->lvb_upd_work);
 			cancel_work_sync(&pr_dlm->reread_lvb_work);
 		}
-		release_lockspace(ls, pr_dlm->cl_dev_id);
+		scst_dlm_release_waiters(pr_dlm, ls);
 	} else {
 		struct scst_dev_registrant *reg;
 
@@ -1802,6 +2023,7 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 		 reg->next_rem_ua_idx);
 
 	/* Always create a new lock. */
+	ua->lksb.pr_dlm = dev->pr_dlm;
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_NL, &ua->lksb, 0, reg_ua_name, NULL) < 0) {
 		PRINT_ERROR("Failed to lock (NL) %s.%s", dev->virt_name, reg_ua_name);
 		goto out;
@@ -1867,6 +2089,7 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
 	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx, index);
 
+	ua->lksb.pr_dlm = dev->pr_dlm;
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 				 DLM_LKF_VALBLK, reg_ua_name, NULL);
 	if (res < 0) {

@@ -86,7 +86,7 @@ static void scst_no_dlm_pr_write_lock(struct scst_device *dev,
 }
 
 static void scst_no_dlm_pr_write_unlock(struct scst_device *dev,
-					struct scst_lksb *pr_lksb)
+					const struct scst_lksb *pr_lksb)
 {
 	scst_pr_write_unlock(dev);
 }
@@ -110,7 +110,7 @@ static void scst_no_dlm_res_lock(struct scst_device *dev,
 }
 
 static void scst_no_dlm_res_unlock(struct scst_device *dev,
-				   struct scst_lksb *pr_lksb)
+				   const struct scst_lksb *pr_lksb)
 	__releases(&dev->dev_lock)
 {
 	spin_unlock_bh(&dev->dev_lock);

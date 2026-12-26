@@ -2061,6 +2061,7 @@ struct scst_lksb {
 	struct completion completion;
 	struct completion drained;
 	struct scst_pr_dlm_data *pr_dlm;
+	struct hlist_node pending;
 };
 
 /*
@@ -2746,11 +2747,11 @@ struct scst_cl_ops {
 	void (*pr_write_lock)(struct scst_device *dev,
 			      struct scst_lksb *pr_lksb);
 	void (*pr_write_unlock)(struct scst_device *dev,
-				struct scst_lksb *pr_lksb);
+				const struct scst_lksb *pr_lksb);
 
 	bool (*reserved)(struct scst_device *dev);
 	void (*res_lock)(struct scst_device *dev, struct scst_lksb *pr_lksb);
-	void (*res_unlock)(struct scst_device *dev, struct scst_lksb *pr_lksb);
+	void (*res_unlock)(struct scst_device *dev, const struct scst_lksb *pr_lksb);
 	bool (*is_rsv_holder)(struct scst_device *dev,
 			      struct scst_session *sess);
 	bool (*is_not_rsv_holder)(struct scst_device *dev,
