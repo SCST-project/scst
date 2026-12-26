@@ -1548,20 +1548,9 @@ static void scst_lvb_upd_work(struct work_struct *work)
 	scst_dlm_notify_peers(pr_dlm, false);
 }
 
-static struct workqueue_struct *__printf(1, 2)
-create_st_wq(const char *fmt, ...)
+static struct workqueue_struct *scst_dlm_create_wq(const char *name, const char *suffix)
 {
-	struct workqueue_struct *wq = NULL;
-	va_list ap;
-	char *name;
-
-	va_start(ap, fmt);
-	name = kvasprintf(GFP_KERNEL, fmt, ap);
-	va_end(ap);
-	if (name)
-		wq = alloc_ordered_workqueue("%s", WQ_MEM_RECLAIM, name);
-	kfree(name);
-	return wq;
+	return alloc_ordered_workqueue("%s_%s", WQ_MEM_RECLAIM, name, suffix);
 }
 
 /*
@@ -1596,31 +1585,21 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
 	pr_dlm->latest_lscr_attempt = jiffies - 100 * HZ;
 
-	res = -ENOMEM;
 	pr_dlm->cl_dev_id = kstrdup(cl_dev_id, GFP_KERNEL);
 	if (!pr_dlm->cl_dev_id)
 		goto err_free;
 
-	pr_dlm->from_wq = create_st_wq("%s_from_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->from_wq)) {
-		res = PTR_ERR(pr_dlm->from_wq);
-		pr_dlm->from_wq = NULL;
+	pr_dlm->from_wq = scst_dlm_create_wq(dev->virt_name, "from_dlm");
+	if (!pr_dlm->from_wq)
 		goto err_free;
-	}
 
-	pr_dlm->to_wq = create_st_wq("%s_to_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->to_wq)) {
-		res = PTR_ERR(pr_dlm->to_wq);
-		pr_dlm->to_wq = NULL;
+	pr_dlm->to_wq = scst_dlm_create_wq(dev->virt_name, "to_dlm");
+	if (!pr_dlm->to_wq)
 		goto err_free;
-	}
 
-	pr_dlm->upd_wq = create_st_wq("%s_upd_dlm", dev->virt_name);
-	if (IS_ERR(pr_dlm->upd_wq)) {
-		res = PTR_ERR(pr_dlm->upd_wq);
-		pr_dlm->upd_wq = NULL;
+	pr_dlm->upd_wq = scst_dlm_create_wq(dev->virt_name, "upd_dlm");
+	if (!pr_dlm->upd_wq)
 		goto err_free;
-	}
 
 	/*
 	 * Instantiate the lockspace such that APTPL registration information
