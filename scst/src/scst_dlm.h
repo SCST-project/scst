@@ -43,13 +43,16 @@
  * Lock order when using the DLM (from outer to inner):
  * - scst_mutex;
  * - ls_cr_mutex;
- * - ls_mutex;
  * - PR_LOCK;
+ * - ls_mutex;
  * - PR_PRE_UPDATE_LOCK, PR_POST_UPDATE_LOCK, PR_PRE_JOIN_LOCK,
  *   PR_POST_JOIN_LOCK;
  * - PR_DATA_LOCK;
  * - PR_REG_LOCK;
  * - dev_pr_mutex / dev_lock.
+ *
+ * Only lockspace creation may take PR_LOCK under ls_mutex. No peer
+ * can be waiting on our notification locks before we create them.
  */
 struct scst_pr_dlm_data {
 	/* Backpointer to the SCST device. */
