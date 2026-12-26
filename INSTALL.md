@@ -25,6 +25,49 @@ Check the [kernel matrix](nightly/conf/nightly.conf) (`ABT_KERNELS`) and
 the [support policy](README.md#supported-kernels) before building SCST.
 GitHub Actions tests a subset of this matrix.
 
+## Upgrading virtual disks with saved mode pages
+
+For a virtual disk named `disk`, SCST now reads `disk` and its backup
+`disk.1` in `/var/lib/scst/vdev_mode_pages/`. A failed save may have left
+only the old backup, `disk1`. That name can also belong to another disk.
+If the settings are lost, a disk with software write protection (SWP)
+enabled can become writable.
+
+1. Before upgrading, quiesce application I/O and back up the directory
+   on each node. Before shutdown, confirm with the holder of any
+   persistent reservation that each node's maintenance path will allow
+   MODE SENSE and, if needed, MODE SELECT in steps 4 and 5. An Exclusive
+   Access reservation can survive reattachment and block MODE SENSE even
+   for the same initiator on a different target port.
+
+   Record each disk's current and saved mode pages with
+   MODE SENSE. The saved Control page (PC=3) reports the default for
+   `TMF_ONLY` even when the saved bit is set. Establish the intended value
+   from a known-good configuration or a backup verified to belong to
+   that disk.
+2. For shared disks, follow the [cluster shutdown order](scst/README.dlm).
+   Disable target ports and drain sessions and commands on all nodes
+   before disabling `cluster_mode`. Restore and check each node's settings
+   before enabling cluster mode again. SCST rejects MODE SELECT while
+   `cluster_mode=1`.
+3. If only the old backup survives, check the exact device name on its
+   first line and the settings against your records. While the disk is
+   detached, restore a copy of the verified file as the primary file.
+   Never rename `disk1` based on its suffix alone.
+4. After attaching the disk, use an isolated maintenance path to check
+   the mode pages. Use MODE SELECT only with `cluster_mode=0`. To restore
+   a savable page, **set the Save Pages (SP) bit on the first attempt**.
+   With SP clear, only the current value changes. Even with SP set, SCST
+   can skip saving an unchanged page. For example, on a fileio disk
+   with `write_through=1` and `nv_cache=0`,
+   requesting WCE=0 can leave the saved WCE bit set. If the saved value
+   is still wrong, restore the verified file offline and reattach.
+5. Use MODE SENSE to compare the current and saved values with your
+   records. Check SWP on the Control page and WCE (write cache enable)
+   on the Caching page if it is savable. After reattaching the disk,
+   check the current `TMF_ONLY` against the independent record from
+   step 1. Keep application I/O stopped until all checks pass.
+
 ## Building SCST
 
 The next step is to build and install SCST. How to do that depends on whether
