@@ -25,6 +25,26 @@ Check the [kernel matrix](nightly/conf/nightly.conf) (`ABT_KERNELS`) and
 the [support policy](README.md#supported-kernels) before building SCST.
 GitHub Actions tests a subset of this matrix.
 
+## Upgrading virtual disks with saved mode pages
+
+Before upgrading, record the saved mode pages for each virtual disk and
+back up `/var/lib/scst/vdev_mode_pages/`. A failed MODE SELECT with the
+Save Pages bit set may have left only the backup. For a disk named `disk`,
+SCST now reads `disk` and `disk.1`. The old backup name `disk1` can also
+be another disk's primary file. Do not rename files based on the suffix
+alone.
+
+If only the old backup survives, the disk can attach with default settings.
+In particular, a disk saved with software write protection (SWP) enabled
+may become writable. Keep application I/O off the LUN while you check the
+current and saved settings with MODE SENSE. Restore missing settings with
+MODE SELECT **with the Save Pages (SP) bit set** on the first attempt.
+With SP clear, only the current value changes. Repeating the same values
+with SP set can then skip the save.
+
+Before resuming I/O, use MODE SENSE again to verify both the current and
+saved SWP bits on the Control mode page against the recorded settings.
+
 ## Building SCST
 
 The next step is to build and install SCST. How to do that depends on whether
