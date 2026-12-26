@@ -49,6 +49,7 @@
 #include "scst.h"
 #include "scst_const.h"
 #endif
+#include "scst_test.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
 
@@ -706,23 +707,68 @@ out:
 	TRACE_EXIT();
 }
 
+#define SCST_PR_HEADER_SIZE	(2 * sizeof(u64) + 4)
+#define SCST_PR_FILE_LIMIT	(15 * 1024 * 1024)
+
+/* Return the end of the last complete record, or zero for an invalid image. */
+static size_t scst_pr_image_size(const u8 *buf, size_t len)
+{
+	/* Signature, version, APTPL, reservation flag, type and scope. */
+	size_t pos = SCST_PR_HEADER_SIZE;
+
+	if (len < pos || len >= SCST_PR_FILE_LIMIT)
+		return 0;
+	if (get_unaligned((const u64 *)buf) != SCST_PR_FILE_SIGN ||
+	    get_unaligned((const u64 *)(buf + sizeof(u64))) != SCST_PR_FILE_VERSION)
+		return 0;
+
+	while (pos < len) {
+		/*
+		 * O_TRUNC does not shrink a block device. A sector-sized
+		 * image (also when copied to .1) can have one spare byte
+		 * that the version 1 reader has always skipped.
+		 */
+		if (len - pos == 1 && IS_ALIGNED(len, 512))
+			return pos;
+		/* Holder flag followed by at least the TransportID header. */
+		if (len - pos < 1 + 4)
+			return 0;
+		pos++;
+		pos += scst_tid_size(buf + pos);
+		pos += sizeof(__be64) + sizeof(u16);
+	}
+	return pos == len ? pos : 0;
+}
+
+static bool scst_pr_valid_file(const u8 *buf, size_t len)
+{
+	return scst_pr_image_size(buf, len) != 0;
+}
+
+SCST_KUNIT_VISIBLE
+struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, const u8 *tid,
+						    u16 rel_tgt_id, __be64 key)
+{
+	SCST_KUNIT_REDIRECT(scst_pr_load_registrant, dev, tid, rel_tgt_id, key);
+	return scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
+}
+
 /* Called under scst_mutex */
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
 	int res = 0, rc;
 	struct file *file = NULL;
-	char *buf = NULL;
-	loff_t file_size, pos, data_size;
-	u64 sign, version;
-	u8 pr_is_set, aptpl;
+	u8 *buf = NULL;
+	loff_t file_size, pos;
+	struct scst_dev_registrant *reg, *tmp, *holder = NULL;
+	bool was_reserved;
+	LIST_HEAD(previous);
 	__be64 key;
 	u16 rel_tgt_id;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
-
-	scst_pr_remove_registrants(dev);
 
 	TRACE_PR("Loading persistent file '%s'", file_name);
 
@@ -740,7 +786,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	}
 
 	/* Let's limit the file size by some reasonable number */
-	if (file_size == 0 || (file_size >= 15 * 1024 * 1024)) {
+	if (!file_size || file_size >= SCST_PR_FILE_LIMIT) {
 		PRINT_ERROR("Invalid PR file size %d", (int)file_size);
 		res = -EINVAL;
 		goto out_close;
@@ -761,75 +807,22 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		goto out_close;
 	}
 
-	data_size = 0;
-	data_size += sizeof(sign);
-	data_size += sizeof(version);
-	data_size += sizeof(aptpl);
-	data_size += sizeof(pr_is_set);
-	data_size += sizeof(dev->pr_type);
-	data_size += sizeof(dev->pr_scope);
-
-	if (file_size < data_size) {
+	file_size = scst_pr_image_size(buf, file_size);
+	if (!file_size) {
 		res = -EINVAL;
-		PRINT_ERROR("Invalid file '%s' - size too small", file_name);
+		PRINT_ERROR("Invalid PR file '%s' - bad signature, version or record length",
+			    file_name);
 		goto out_close;
 	}
 
-	pos = 0;
-
-	sign = get_unaligned((u64 *)&buf[pos]);
-	if (sign != SCST_PR_FILE_SIGN) {
-		res = -EINVAL;
-		PRINT_ERROR("Invalid persistent file signature %016llx (expected %016llx)",
-			    sign, SCST_PR_FILE_SIGN);
-		goto out_close;
-	}
-	pos += sizeof(sign);
-
-	version = get_unaligned((u64 *)&buf[pos]);
-	if (version != SCST_PR_FILE_VERSION) {
-		res = -EINVAL;
-		PRINT_ERROR("Invalid persistent file version %016llx (expected %016llx)",
-			    version, SCST_PR_FILE_VERSION);
-		goto out_close;
-	}
-	pos += sizeof(version);
-
-	while (data_size + 1 < file_size) {
-		const u8 *tid;
-
-		data_size++;
-		tid = &buf[data_size];
-		data_size += scst_tid_size(tid);
-		data_size += sizeof(key);
-		data_size += sizeof(rel_tgt_id);
-
-		if (data_size > file_size) {
-			res = -EINVAL;
-			PRINT_ERROR("Invalid file '%s' - size mismatch have %lld expected %lld",
-				    file_name, file_size, data_size);
-			goto out_close;
-		}
-	}
-
-	aptpl = buf[pos];
-	dev->pr_aptpl = aptpl ? 1 : 0;
-	pos += sizeof(aptpl);
-
-	pr_is_set = buf[pos];
-	dev->pr_is_set = pr_is_set ? 1 : 0;
-	pos += sizeof(pr_is_set);
-
-	dev->pr_type = buf[pos];
-	pos += sizeof(dev->pr_type);
-
-	dev->pr_scope = buf[pos];
-	pos += sizeof(dev->pr_scope);
-
-	while (pos + 1 < file_size) {
+	/* No target nexuses exist while switching an unexported device. */
+	list_splice_init(&dev->dev_registrants_list, &previous);
+	was_reserved = dev->pr_is_set;
+	dev->pr_is_set = 0;
+	pos = SCST_PR_HEADER_SIZE;
+	while (pos < file_size) {
 		u8 is_holder;
 		const u8 *tid;
-		struct scst_dev_registrant *reg = NULL;
 
 		is_holder = buf[pos++];
 
@@ -842,15 +835,27 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		rel_tgt_id = get_unaligned((u16 *)&buf[pos]);
 		pos += sizeof(rel_tgt_id);
 
-		reg = scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
+		reg = scst_pr_load_registrant(dev, tid, rel_tgt_id, key);
 		if (!reg) {
+			scst_pr_remove_registrants(dev);
+			list_splice_init(&previous, &dev->dev_registrants_list);
+			dev->pr_is_set = was_reserved;
 			res = -ENOMEM;
 			goto out_close;
 		}
 
 		if (is_holder)
-			dev->pr_holder = reg;
+			holder = reg;
 	}
+
+	list_for_each_entry_safe(reg, tmp, &previous, dev_registrants_list_entry)
+		scst_pr_remove_registrant(dev, reg);
+	pos = 2 * sizeof(u64);
+	dev->pr_aptpl = !!buf[pos++];
+	dev->pr_is_set = !!buf[pos++];
+	dev->pr_type = buf[pos++];
+	dev->pr_scope = buf[pos];
+	dev->pr_holder = holder;
 
 out_close:
 	filp_close(file, NULL);
@@ -877,8 +882,10 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 	}
 
 	res = scst_pr_do_load_device_file(dev, dev->pr_file_name);
-	if (res == 0)
+	if (res == 0) {
+		dev->pr_loaded_from_backup = 0;
 		goto out_dump;
+	}
 	if (res == -ENOMEM)
 		goto out;
 
@@ -890,6 +897,7 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 			res = rc;
 		goto out;
 	}
+	dev->pr_loaded_from_backup = 1;
 
 out_dump:
 	/*
@@ -1002,9 +1010,15 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
+	/* A transient read failure can hide a newer, intact primary. */
+	if (dev->pr_loaded_from_backup)
+		res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
+					       SCST_PR_FILE_LIMIT, scst_pr_valid_file);
+	else
+		res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
 	if (res) {
-		PRINT_ERROR("Unable to back up PR file '%s' - error %d", dev->pr_file_name, res);
+		PRINT_ERROR("Unable to back up PR file '%s' - error %d",
+			    dev->pr_file_name, res);
 		goto out;
 	}
 
@@ -1106,7 +1120,7 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto write_error_close;
 	}
 
-	res = 0;
+	dev->pr_loaded_from_backup = 0;
 
 	filp_close(file, NULL);
 
@@ -1136,18 +1150,14 @@ write_error_close:
 }
 
 /**
- * scst_pr_set_file_name - set name of file in which to save PR information
- * @dev:  SCST device.
- * @prev: If not NULL, the current path will be stored in *@prev. It is the
- *        responsibility of the caller to invoke kfree(*@prev) at an
- *        appropriate time.
+ * scst_pr_set_file_name - install a PR file pair and load its state
+ * @dev:  Unexported SCST device.
  * @fmt:  Full path of the file in which to save PR info.
  *
  * This function must be called either while @dev is not on the device list
  * or with scst_mutex held.
  */
-int scst_pr_set_file_name(struct scst_device *dev, char **prev,
-			  const char *fmt, ...)
+int scst_pr_set_file_name(struct scst_device *dev, const char *fmt, ...)
 {
 	va_list args;
 	char *pr_file_name = NULL, *bkp = NULL;
@@ -1192,15 +1202,16 @@ int scst_pr_set_file_name(struct scst_device *dev, char **prev,
 		PRINT_ERROR("Unable to kasprintf() backup PR file name");
 		goto out;
 	}
-	if (prev) {
-		*prev = dev->pr_file_name;
-		dev->pr_file_name = pr_file_name;
-		pr_file_name = NULL;
-	} else {
-		swap(dev->pr_file_name, pr_file_name);
-	}
+	/* Keep both old paths until the replacement state is complete. */
+	swap(dev->pr_file_name, pr_file_name);
 	swap(dev->pr_file_name1, bkp);
-	res = 0;
+	res = scst_pr_init_dev(dev);
+	if (res) {
+		PRINT_ERROR("%s: loading PR from %s failed (%d)",
+			    dev->virt_name, dev->pr_file_name, res);
+		swap(dev->pr_file_name, pr_file_name);
+		swap(dev->pr_file_name1, bkp);
+	}
 
 out:
 	kfree(pr_file_name);
@@ -1279,8 +1290,16 @@ int scst_pr_init_dev(struct scst_device *dev)
 	sBUG_ON(!dev->pr_file_name || !dev->pr_file_name1);
 
 	res = scst_pr_load_device_file(dev);
-	if (res == -ENOENT)
+	if (res == -ENOENT) {
+		/* A new file pair starts with no persistent registrations. */
+		if (dev->pr_is_set)
+			scst_pr_clear_reservation(dev);
+		dev->pr_holder = NULL;
+		scst_pr_remove_registrants(dev);
+		dev->pr_aptpl = 0;
+		dev->pr_loaded_from_backup = 0;
 		res = 0;
+	}
 
 	TRACE_EXIT_RES(res);
 	return res;

@@ -100,8 +100,12 @@ static inline void lockdep_assert_pr_write_lock_held(struct scst_device *dev)
 	lockdep_assert_held(&dev->dev_pr_mutex);
 }
 
-int scst_pr_set_file_name(struct scst_device *dev, char **prev,
-			  const char *fmt, ...) __printf(3, 4);
+int scst_pr_set_file_name(struct scst_device *dev, const char *fmt, ...) __printf(2, 3);
+
+#ifdef SCST_KUNIT_ENABLED
+struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, const u8 *tid,
+						    u16 rel_tgt_id, __be64 key);
+#endif
 
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
