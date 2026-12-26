@@ -22,3 +22,8 @@ fcst-objs :=	ft_cmd.o	\
 		ft_io.o		\
 		ft_scst.o	\
 		ft_sess.o
+
+ifeq ($(CONFIG_SCST_KUNIT_TEST),y)
+scst-kunit-module := fcst
+include $(src)/../scst/src/kunit/Makefile
+endif
