@@ -751,15 +751,15 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	struct file *file = NULL;
 	u8 *buf = NULL;
 	loff_t file_size, pos;
-	u8 pr_is_set, aptpl;
+	struct scst_dev_registrant *reg, *tmp, *holder = NULL;
+	bool was_reserved;
+	LIST_HEAD(previous);
 	__be64 key;
 	u16 rel_tgt_id;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
-
-	scst_pr_remove_registrants(dev);
 
 	TRACE_PR("Loading persistent file '%s'", file_name);
 
@@ -806,25 +806,14 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		goto out_close;
 	}
 
-	pos = 2 * sizeof(u64);
-	aptpl = buf[pos];
-	dev->pr_aptpl = aptpl ? 1 : 0;
-	pos += sizeof(aptpl);
-
-	pr_is_set = buf[pos];
-	dev->pr_is_set = pr_is_set ? 1 : 0;
-	pos += sizeof(pr_is_set);
-
-	dev->pr_type = buf[pos];
-	pos += sizeof(dev->pr_type);
-
-	dev->pr_scope = buf[pos];
-	pos += sizeof(dev->pr_scope);
-
-	while (pos + 1 < file_size) {
+	/* No target nexuses exist while switching an unexported device. */
+	list_splice_init(&dev->dev_registrants_list, &previous);
+	was_reserved = dev->pr_is_set;
+	dev->pr_is_set = 0;
+	pos = SCST_PR_HEADER_SIZE;
+	while (pos < file_size) {
 		u8 is_holder;
 		const u8 *tid;
-		struct scst_dev_registrant *reg = NULL;
 
 		is_holder = buf[pos++];
 
@@ -839,13 +828,25 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 
 		reg = scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
 		if (!reg) {
+			scst_pr_remove_registrants(dev);
+			list_splice_init(&previous, &dev->dev_registrants_list);
+			dev->pr_is_set = was_reserved;
 			res = -ENOMEM;
 			goto out_close;
 		}
 
 		if (is_holder)
-			dev->pr_holder = reg;
+			holder = reg;
 	}
+
+	list_for_each_entry_safe(reg, tmp, &previous, dev_registrants_list_entry)
+		scst_pr_remove_registrant(dev, reg);
+	pos = 2 * sizeof(u64);
+	dev->pr_aptpl = !!buf[pos++];
+	dev->pr_is_set = !!buf[pos++];
+	dev->pr_type = buf[pos++];
+	dev->pr_scope = buf[pos];
+	dev->pr_holder = holder;
 
 out_close:
 	filp_close(file, NULL);
@@ -1140,18 +1141,14 @@ write_error_close:
 }
 
 /**
- * scst_pr_set_file_name - set name of file in which to save PR information
- * @dev:  SCST device.
- * @prev: If not NULL, the current path will be stored in *@prev. It is the
- *        responsibility of the caller to invoke kfree(*@prev) at an
- *        appropriate time.
+ * scst_pr_set_file_name - install a PR file pair and load its state
+ * @dev:  Unexported SCST device.
  * @fmt:  Full path of the file in which to save PR info.
  *
  * This function must be called either while @dev is not on the device list
  * or with scst_mutex held.
  */
-int scst_pr_set_file_name(struct scst_device *dev, char **prev,
-			  const char *fmt, ...)
+int scst_pr_set_file_name(struct scst_device *dev, const char *fmt, ...)
 {
 	va_list args;
 	char *pr_file_name = NULL, *bkp = NULL;
@@ -1196,15 +1193,16 @@ int scst_pr_set_file_name(struct scst_device *dev, char **prev,
 		PRINT_ERROR("Unable to kasprintf() backup PR file name");
 		goto out;
 	}
-	if (prev) {
-		*prev = dev->pr_file_name;
-		dev->pr_file_name = pr_file_name;
-		pr_file_name = NULL;
-	} else {
-		swap(dev->pr_file_name, pr_file_name);
-	}
+	/* Keep both old paths until the replacement state is complete. */
+	swap(dev->pr_file_name, pr_file_name);
 	swap(dev->pr_file_name1, bkp);
-	res = 0;
+	res = scst_pr_init_dev(dev);
+	if (res) {
+		PRINT_ERROR("%s: loading PR from %s failed (%d)",
+			    dev->virt_name, dev->pr_file_name, res);
+		swap(dev->pr_file_name, pr_file_name);
+		swap(dev->pr_file_name1, bkp);
+	}
 
 out:
 	kfree(pr_file_name);
@@ -1285,6 +1283,10 @@ int scst_pr_init_dev(struct scst_device *dev)
 	res = scst_pr_load_device_file(dev);
 	if (res == -ENOENT) {
 		/* A new file pair starts with no persistent registrations. */
+		if (dev->pr_is_set)
+			scst_pr_clear_reservation(dev);
+		dev->pr_holder = NULL;
+		scst_pr_remove_registrants(dev);
 		dev->pr_aptpl = 0;
 		dev->pr_loaded_from_backup = 0;
 		res = 0;
