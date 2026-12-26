@@ -13,7 +13,11 @@ struct pr_file_fixture {
 	struct scst_device dev;
 	struct file *primary;
 	struct file *backup;
+	struct file *truncated_primary;
+	int switch_error;
+	unsigned int load_attempts;
 	loff_t extra_bytes;
+	int primary_error;
 	bool primary_exists;
 	int backup_error;
 	unsigned int primary_writes;
@@ -26,6 +30,8 @@ static loff_t pr_file_size(const char *name)
 	struct pr_file_fixture *f = kunit_get_current_test()->priv;
 	loff_t size;
 
+	if (f->switch_error && !strcmp(name, "/new"))
+		return f->switch_error;
 	if (name == f->dev.pr_file_name) {
 		size = i_size_read(file_inode(f->primary)) + f->extra_bytes;
 		if (f->primary_exists)
@@ -41,8 +47,17 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 	struct pr_file_fixture *f = kunit_get_current_test()->priv;
 
 	if (name == f->dev.pr_file_name) {
-		if (flags & O_TRUNC)
+		if (flags & O_TRUNC) {
 			f->primary_writes++;
+			if (f->primary_error)
+				return ERR_PTR(f->primary_error);
+			if (f->truncated_primary) {
+				fput(f->primary);
+				f->primary = f->truncated_primary;
+				f->truncated_primary = NULL;
+				f->primary_exists = true;
+			}
+		}
 		return get_file(f->primary);
 	}
 	if (flags & O_TRUNC) {
@@ -81,8 +96,13 @@ static int pr_file_init(struct kunit *test)
 	INIT_LIST_HEAD(&f->dev.dev_tgt_dev_list);
 	spin_lock_init(&f->dev.dev_lock);
 	f->dev.virt_name = "pr-test";
-	f->dev.pr_file_name = "primary";
-	f->dev.pr_file_name1 = "backup";
+	f->dev.pr_file_name = kstrdup("/primary", GFP_KERNEL);
+	f->dev.pr_file_name1 = kstrdup("/primary.1", GFP_KERNEL);
+	if (!f->dev.pr_file_name || !f->dev.pr_file_name1) {
+		kfree(f->dev.pr_file_name);
+		kfree(f->dev.pr_file_name1);
+		return -ENOMEM;
+	}
 	test->priv = f;
 	kunit_activate_static_stub(test, scst_file_or_bdev_size, pr_file_size);
 	kunit_activate_static_stub(test, scst_filp_open, pr_file_open);
@@ -96,15 +116,14 @@ static int pr_file_init(struct kunit *test)
 static void pr_file_exit(struct kunit *test)
 {
 	struct pr_file_fixture *f = test->priv;
-	struct scst_dev_registrant *reg, *tmp;
 
 	if (!f)
 		return;
 	mutex_lock(&f->dev.dev_pr_mutex);
-	list_for_each_entry_safe(reg, tmp, &f->dev.dev_registrants_list,
-				 dev_registrants_list_entry)
-		scst_pr_remove_registrant(&f->dev, reg);
+	scst_pr_clear_dev(&f->dev);
 	mutex_unlock(&f->dev.dev_pr_mutex);
+	if (!IS_ERR_OR_NULL(f->truncated_primary))
+		fput(f->truncated_primary);
 	if (!IS_ERR_OR_NULL(f->backup))
 		fput(f->backup);
 	if (!IS_ERR_OR_NULL(f->primary))
@@ -178,6 +197,281 @@ static void pr_file_failed_backup(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
 	KUNIT_EXPECT_FALSE(test, dev->pr_is_set);
 	KUNIT_EXPECT_FALSE(test, list_empty(&dev->dev_registrants_list));
+}
+
+static void pr_file_recover_backup(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg = pr_file_register(test);
+	loff_t pos = 0;
+
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_WRITE_EXCLUSIVE);
+	scst_pr_sync_device_file(dev);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, f->backup_writes, 1U);
+
+	/* Corrupt the signature and recover the holder from the backup. */
+	KUNIT_ASSERT_EQ(test, kernel_write(f->primary, "\0", 1, &pos), 1);
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+	KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 1ULL);
+
+	/* A failed attempt must leave the backup usable across a restart. */
+	mutex_lock(&dev->dev_pr_mutex);
+	f->primary_error = -EROFS;
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->primary_writes, 3U);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 1U);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+
+	/* Repair the primary, then resume normal backups on the next save. */
+	mutex_lock(&dev->dev_pr_mutex);
+	f->primary_error = 0;
+	scst_pr_sync_device_file(dev);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 1U);
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 2U);
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_NOT_NULL(test, dev->pr_holder);
+}
+
+static void pr_file_transient_read(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg = pr_file_register(test);
+
+	/* The backup has only a registration. The primary also has a holder. */
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_sync_device_file(dev);
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_WRITE_EXCLUSIVE);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+
+	f->extra_bytes = 1;
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_ASSERT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_ASSERT_NULL(test, dev->pr_holder);
+	KUNIT_ASSERT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
+
+	/* A second short read must leave both files untouched. */
+	mutex_lock(&dev->dev_pr_mutex);
+	reg = list_first_entry(&dev->dev_registrants_list, struct scst_dev_registrant,
+			       dev_registrants_list_entry);
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_WRITE_EXCLUSIVE);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, f->primary_writes, 2U);
+	KUNIT_ASSERT_EQ(test, f->backup_writes, 1U);
+
+	/* The read now succeeds. Fail the first write after O_TRUNC. */
+	f->extra_bytes = 0;
+	f->truncated_primary = shmem_file_setup("truncated", 0, mk_vma_flags(VMA_NORESERVE_BIT));
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, f->truncated_primary);
+	f->truncated_primary->f_mode &= ~FMODE_CAN_WRITE;
+	mutex_lock(&dev->dev_pr_mutex);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->primary_writes, 3U);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 2U);
+	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 0);
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+	KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 1ULL);
+}
+
+static void pr_file_failed_switch(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg = pr_file_register(test);
+	char *primary = dev->pr_file_name, *backup = dev->pr_file_name1;
+	int res;
+
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_WRITE_EXCLUSIVE);
+	scst_pr_sync_device_file(dev);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	f->extra_bytes = 1;
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_ASSERT_TRUE(test, dev->pr_loaded_from_backup);
+	reg = dev->pr_holder;
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+
+	f->extra_bytes = 0;
+	f->switch_error = -ENOMEM;
+	mutex_lock(&dev->dev_pr_mutex);
+	res = scst_pr_set_file_name(dev, "/new");
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, res, -ENOMEM);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name, primary);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name1, backup);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_holder, reg);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_TRUE(test, dev->pr_aptpl);
+
+	f->switch_error = 0;
+	mutex_lock(&dev->dev_pr_mutex);
+	res = scst_pr_set_file_name(dev, "/new");
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, res, 0);
+	KUNIT_EXPECT_STREQ(test, dev->pr_file_name, "/new");
+	KUNIT_EXPECT_STREQ(test, dev->pr_file_name1, "/new.1");
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_NOT_NULL(test, dev->pr_holder);
+}
+
+static struct scst_dev_registrant *pr_file_fail_second(struct scst_device *dev, const u8 *tid,
+						       u16 rel_tgt_id, __be64 key)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct pr_file_fixture *f = test->priv;
+
+	if (++f->load_attempts == 2) {
+		KUNIT_EXPECT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
+		return NULL;
+	}
+	return scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
+}
+
+static void pr_file_partial_switch(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg = pr_file_register(test);
+	char *primary = dev->pr_file_name, *backup = dev->pr_file_name1;
+	const u8 tid[TID_COMMON_SIZE] = {};
+	int res;
+
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_WRITE_EXCLUSIVE);
+	scst_pr_sync_device_file(dev);
+	reg = scst_pr_add_registrant(dev, tid, 2, cpu_to_be64(2), false);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+
+	/* The backup has one registrant. The replacement has two. */
+	mutex_lock(&dev->dev_pr_mutex);
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_EXCLUSIVE_ACCESS);
+	scst_pr_sync_device_file(dev);
+	f->extra_bytes = 1;
+	res = scst_pr_init_dev(dev);
+	f->extra_bytes = 0;
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, res, 0);
+	KUNIT_ASSERT_TRUE(test, dev->pr_loaded_from_backup);
+	reg = dev->pr_holder;
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	KUNIT_ASSERT_EQ(test, be64_to_cpu(reg->key), 1ULL);
+
+	kunit_activate_static_stub(test, scst_pr_load_registrant, pr_file_fail_second);
+	mutex_lock(&dev->dev_pr_mutex);
+	res = scst_pr_set_file_name(dev, "/new");
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->load_attempts, 2U);
+	KUNIT_ASSERT_EQ(test, res, -ENOMEM);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name, primary);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name1, backup);
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
+	KUNIT_EXPECT_PTR_EQ(test, dev->dev_registrants_list.next, &reg->dev_registrants_list_entry);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_holder, reg);
+	KUNIT_EXPECT_TRUE(test, dev->pr_is_set);
+	KUNIT_EXPECT_EQ(test, dev->pr_type, TYPE_WRITE_EXCLUSIVE);
+	KUNIT_EXPECT_TRUE(test, dev->pr_aptpl);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+}
+
+static void pr_file_fixed_capacity(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg;
+	u8 tid[88] = { SCSI_TRANSPORTID_PROTOCOLID_ISCSI };
+	loff_t pos = 511;
+	int i, res;
+
+	pr_file_setup_io(test);
+	/* Header and five records with four 88-byte TIDs and one 84-byte TID. */
+	for (i = 0; i < 5; i++) {
+		put_unaligned_be16(i == 4 ? 80 : 84, &tid[2]);
+		tid[4] = 'a' + i;
+		mutex_lock(&dev->dev_pr_mutex);
+		reg = scst_pr_add_registrant(dev, tid, 1, cpu_to_be64(i + 1), false);
+		mutex_unlock(&dev->dev_pr_mutex);
+		KUNIT_ASSERT_NOT_NULL(test, reg);
+	}
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_EXCLUSIVE_ACCESS);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 511);
+
+	/* The primary retains its full capacity across O_TRUNC. */
+	swap(f->primary, f->backup);
+	KUNIT_ASSERT_EQ(test, kernel_write(f->primary, "x", 1, &pos), 1);
+	mutex_lock(&dev->dev_pr_mutex);
+	res = scst_pr_init_dev(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, res, 0);
+	KUNIT_ASSERT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+	KUNIT_ASSERT_EQ(test, be64_to_cpu(dev->pr_holder->key), 5ULL);
+
+	tid[4] = 'a';
+	put_unaligned_be16(84, &tid[2]);
+	mutex_lock(&dev->dev_pr_mutex);
+	reg = scst_pr_find_reg(dev, tid, 1);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_EXCLUSIVE_ACCESS);
+	scst_pr_sync_device_file(dev);
+	res = scst_pr_init_dev(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+
+	KUNIT_ASSERT_EQ(test, res, 0);
+	KUNIT_EXPECT_EQ(test, i_size_read(file_inode(f->primary)), 512);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 0U);
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_TRUE(test, dev->pr_is_set);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+	KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 1ULL);
+	KUNIT_EXPECT_EQ(test, list_count_nodes(&dev->dev_registrants_list), 5U);
+}
+
+static void pr_file_empty_pair(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+
+	/* State inherited from the previous pr_file_name. */
+	KUNIT_ASSERT_NOT_NULL(test, pr_file_register(test));
+	dev->pr_aptpl = 1;
+	dev->pr_loaded_from_backup = 1;
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_EXPECT_TRUE(test, list_empty(&dev->dev_registrants_list));
+	KUNIT_EXPECT_FALSE(test, dev->pr_aptpl);
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
 }
 
 static void pr_file_empty_primary(struct kunit *test)
@@ -347,6 +641,12 @@ static void pr_file_unlink_error(struct kunit *test)
 static struct kunit_case pr_file_cases[] = {
 	KUNIT_CASE(pr_file_short_read),
 	KUNIT_CASE(pr_file_failed_backup),
+	KUNIT_CASE(pr_file_recover_backup),
+	KUNIT_CASE(pr_file_transient_read),
+	KUNIT_CASE(pr_file_failed_switch),
+	KUNIT_CASE(pr_file_partial_switch),
+	KUNIT_CASE(pr_file_fixed_capacity),
+	KUNIT_CASE(pr_file_empty_pair),
 	KUNIT_CASE(pr_file_empty_primary),
 	KUNIT_CASE(pr_file_unlink_error),
 	KUNIT_CASE(pr_file_clear_after_unlink_error),

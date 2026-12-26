@@ -49,6 +49,7 @@
 #include "scst.h"
 #include "scst_const.h"
 #endif
+#include "scst_test.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
 
@@ -744,6 +745,14 @@ static bool scst_pr_valid_file(const u8 *buf, size_t len)
 	return scst_pr_image_size(buf, len) != 0;
 }
 
+SCST_KUNIT_VISIBLE
+struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, const u8 *tid,
+						    u16 rel_tgt_id, __be64 key)
+{
+	SCST_KUNIT_REDIRECT(scst_pr_load_registrant, dev, tid, rel_tgt_id, key);
+	return scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
+}
+
 /* Called under scst_mutex */
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
@@ -826,7 +835,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		rel_tgt_id = get_unaligned((u16 *)&buf[pos]);
 		pos += sizeof(rel_tgt_id);
 
-		reg = scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
+		reg = scst_pr_load_registrant(dev, tid, rel_tgt_id, key);
 		if (!reg) {
 			scst_pr_remove_registrants(dev);
 			list_splice_init(&previous, &dev->dev_registrants_list);
