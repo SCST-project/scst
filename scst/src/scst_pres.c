@@ -41,6 +41,9 @@
 #include <linux/version.h>
 #endif
 #include <linux/vmalloc.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+#include <linux/hex.h>
+#endif
 
 #ifdef INSIDE_KERNEL_TREE
 #include <scst/scst.h>
@@ -51,6 +54,7 @@
 #endif
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -318,22 +322,28 @@ static void scst_pr_find_registrants_list_key(struct scst_device *dev, __be64 ke
 	TRACE_EXIT();
 }
 
+static struct scst_dev_registrant *scst_pr_lookup_reg(const struct list_head *regs,
+						      const u8 *transport_id, u16 rel_tgt_id)
+{
+	struct scst_dev_registrant *reg;
+
+	list_for_each_entry(reg, regs, dev_registrants_list_entry) {
+		if (reg->rel_tgt_id == rel_tgt_id && tid_equal(reg->transport_id, transport_id))
+			return reg;
+	}
+	return NULL;
+}
+
 /* dev_pr_mutex must be locked */
 struct scst_dev_registrant *scst_pr_find_reg(struct scst_device *dev, const u8 *transport_id,
 					     const u16 rel_tgt_id)
 {
-	struct scst_dev_registrant *reg, *res = NULL;
+	struct scst_dev_registrant *res;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
-
-	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
-		if (reg->rel_tgt_id == rel_tgt_id && tid_equal(reg->transport_id, transport_id)) {
-			res = reg;
-			break;
-		}
-	}
+	res = scst_pr_lookup_reg(&dev->dev_registrants_list, transport_id, rel_tgt_id);
 
 	TRACE_EXIT_HRES(res);
 	return res;
@@ -379,6 +389,79 @@ void scst_pr_clear_holder(struct scst_device *dev)
 	TRACE_EXIT();
 }
 
+SCST_KUNIT_VISIBLE
+struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id,
+						     __be64 key, gfp_t gfp_flags)
+{
+	struct scst_dev_registrant *reg;
+
+	SCST_KUNIT_REDIRECT(scst_pr_alloc_registrant, tid_len, rel_tgt_id, key, gfp_flags);
+
+	reg = kzalloc_obj(*reg, gfp_flags);
+	if (!reg) {
+		PRINT_ERROR("Unable to allocate registration record");
+		return NULL;
+	}
+
+	reg->transport_id = kmalloc(tid_len, gfp_flags);
+	if (!reg->transport_id) {
+		PRINT_ERROR("Unable to allocate initiator port transport id");
+		kfree(reg);
+		return NULL;
+	}
+
+	reg->rel_tgt_id = rel_tgt_id;
+	reg->key = key;
+	return reg;
+}
+
+static void scst_pr_free_registrant(struct scst_dev_registrant *reg)
+{
+	kfree(reg->transport_id);
+	kfree(reg);
+}
+
+/* Must be called under dev_pr_mutex with a fully populated registrant. */
+static void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
+				    bool dev_lock_locked)
+{
+	struct scst_tgt_dev *t;
+
+	scst_assert_pr_mutex_held(dev);
+	dev->cl_ops->pr_init_reg(dev, reg);
+
+	/*
+	 * We can't use scst_mutex here, because of the circular
+	 * locking dependency with dev_pr_mutex.
+	 */
+#if !defined(__CHECKER__)
+	if (!dev_lock_locked)
+		spin_lock_bh(&dev->dev_lock);
+#endif
+	list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
+		if (tid_equal(t->sess->transport_id, reg->transport_id) &&
+		    t->sess->tgt->rel_tgt_id == reg->rel_tgt_id && !t->registrant) {
+			/*
+			 * We must assign here, because t can die
+			 * immediately after we release dev_lock.
+			 */
+			TRACE_PR("Found tgt_dev %p", t);
+			reg->tgt_dev = t;
+			t->registrant = reg;
+			break;
+		}
+	}
+#if !defined(__CHECKER__)
+	if (!dev_lock_locked)
+		spin_unlock_bh(&dev->dev_lock);
+#endif
+
+	list_add_tail(&reg->dev_registrants_list_entry, &dev->dev_registrants_list);
+
+	TRACE_PR("Reg %p registered (dev %s, tgt_dev %p)",
+		 reg, dev->virt_name, reg->tgt_dev);
+}
+
 /* Must be called under dev_pr_mutex */
 struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   const u8 *transport_id,
@@ -386,7 +469,7 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   bool dev_lock_locked)
 {
 	struct scst_dev_registrant *reg;
-	struct scst_tgt_dev *t;
+	u32 tid_len;
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
 	TRACE_ENTRY();
@@ -413,62 +496,17 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 		goto out;
 	}
 
-	reg = kzalloc_obj(*reg, gfp_flags);
-	if (!reg) {
-		PRINT_ERROR("Unable to allocate registration record");
+	tid_len = scst_tid_size(transport_id);
+	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
+	if (!reg)
 		goto out;
-	}
 
-	dev->cl_ops->pr_init_reg(dev, reg);
-
-	reg->transport_id = kmemdup(transport_id, scst_tid_size(transport_id), gfp_flags);
-	if (!reg->transport_id) {
-		PRINT_ERROR("Unable to allocate initiator port transport id");
-		goto out_free;
-	}
-
-	reg->rel_tgt_id = rel_tgt_id;
-	reg->key = key;
-
-	/*
-	 * We can't use scst_mutex here, because of the circular
-	 * locking dependency with dev_pr_mutex.
-	 */
-#if !defined(__CHECKER__)
-	if (!dev_lock_locked)
-		spin_lock_bh(&dev->dev_lock);
-#endif
-	list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
-		if (tid_equal(t->sess->transport_id, transport_id) &&
-		    t->sess->tgt->rel_tgt_id == rel_tgt_id && !t->registrant) {
-			/*
-			 * We must assign here, because t can die
-			 * immediately after we release dev_lock.
-			 */
-			TRACE_PR("Found tgt_dev %p", t);
-			reg->tgt_dev = t;
-			t->registrant = reg;
-			break;
-		}
-	}
-#if !defined(__CHECKER__)
-	if (!dev_lock_locked)
-		spin_unlock_bh(&dev->dev_lock);
-#endif
-
-	list_add_tail(&reg->dev_registrants_list_entry, &dev->dev_registrants_list);
-
-	TRACE_PR("Reg %p registered (dev %s, tgt_dev %p)",
-		 reg, dev->virt_name, reg->tgt_dev);
+	memcpy(reg->transport_id, transport_id, tid_len);
+	scst_pr_link_registrant(dev, reg, dev_lock_locked);
 
 out:
 	TRACE_EXIT_HRES(reg);
 	return reg;
-
-out_free:
-	kfree(reg);
-	reg = NULL;
-	goto out;
 }
 
 /* Must be called under dev_pr_mutex */
@@ -492,8 +530,7 @@ void scst_pr_remove_registrant(struct scst_device *dev, struct scst_dev_registra
 	if (reg->tgt_dev)
 		reg->tgt_dev->registrant = NULL;
 
-	kfree(reg->transport_id);
-	kfree(reg);
+	scst_pr_free_registrant(reg);
 
 	TRACE_EXIT();
 }
@@ -2807,6 +2844,64 @@ ssize_t scst_pr_state_show(struct scst_device *dev, char *buf, size_t buf_size)
 }
 EXPORT_SYMBOL(scst_pr_state_show);
 
+/* Missing fields must also fail the numeric conversions below. */
+static const char *scst_pr_next_field(char **line)
+{
+	if (!*line)
+		return "";
+
+	*line = skip_spaces(*line);
+	return strsep(line, " \t");
+}
+
+static bool scst_pr_valid_tid(const u8 *tid, u32 len)
+{
+	if (len < 4 || scst_tid_size(tid) != len)
+		return false;
+
+	if ((tid[0] & 0x0f) != SCSI_TRANSPORTID_PROTOCOLID_ISCSI)
+		return true;
+
+	/* iSCSI formats 0 and 1 carry a NUL-terminated name after the header. */
+	return !(tid[0] & 0x80) && len > 4 && !(len & 3) && tid[4] && !tid[len - 1];
+}
+
+static struct scst_dev_registrant *scst_pr_parse_registrant(char *line,
+							    struct list_head *regs, u8 *holder)
+{
+	struct scst_dev_registrant *reg;
+	const char *hex;
+	u16 rel_tgt_id;
+	u32 tid_len;
+	u64 key;
+
+	/* The default scst_local port can register with ID zero. */
+	if (kstrtou16(scst_pr_next_field(&line), 10, &rel_tgt_id) ||
+	    kstrtou64(scst_pr_next_field(&line), 16, &key) || !key ||
+	    kstrtou8(scst_pr_next_field(&line), 10, holder) || *holder > 1 ||
+	    kstrtou32(scst_pr_next_field(&line), 10, &tid_len) ||
+	    !tid_len || tid_len > 512)
+		return ERR_PTR(-EINVAL);
+
+	hex = scst_pr_next_field(&line);
+	if (line || strlen(hex) != tid_len * 2)
+		return ERR_PTR(-EINVAL);
+
+	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, cpu_to_be64(key), GFP_KERNEL);
+	if (!reg)
+		return ERR_PTR(-ENOMEM);
+
+	if (hex2bin(reg->transport_id, hex, tid_len) ||
+	    !scst_pr_valid_tid(reg->transport_id, tid_len) ||
+	    scst_pr_lookup_reg(regs, reg->transport_id, rel_tgt_id)) {
+		scst_pr_free_registrant(reg);
+		return ERR_PTR(-EINVAL);
+	}
+
+	list_add_tail(&reg->dev_registrants_list_entry, regs);
+	return reg;
+}
+
 /**
  * scst_pr_state_store - restore PR state from text produced by scst_pr_state_show().
  * @dev:   SCST device to apply the state to.
@@ -2816,29 +2911,26 @@ EXPORT_SYMBOL(scst_pr_state_show);
  * Must be called under scst_mutex but not dev_pr_mutex.  The device must not
  * be exported (no active I_T nexuses) at the time of the call.
  *
- * Clears any existing PR state and replaces it with the state described in
- * @buf.  Returns 0 on success, negative errno on failure.
+ * Returns 0 on success or a negative errno with the old state intact.
  */
 int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 {
-	int res = 0;
-	unsigned int version = 0, generation = 0;
-	bool has_reservation = false;
+	struct scst_dev_registrant *reg, *tmp, *holder_reg = NULL;
+	unsigned int nr_regs = 0, nr_holders = 0;
+	bool have_generation = false;
 	u8 pr_type = 0, pr_scope = 0;
-	struct scst_dev_registrant *holder_reg = NULL;
+	u32 generation = 0;
 	char *kbuf, *p, *line;
+	LIST_HEAD(regs);
+	int res;
 
-	/* Work on a mutable NUL-terminated copy. */
-	kbuf = kmemdup(buf, count + 1, GFP_KERNEL);
+	kbuf = kstrndup(buf, count, GFP_KERNEL);
 	if (!kbuf)
 		return -ENOMEM;
-	kbuf[count] = '\0';
 
 	p = kbuf;
-
-	/* The first non-empty line must be "version N". */
 	line = strsep(&p, "\n");
-	if (!line || sscanf(line, "version %u", &version) != 1 || version != 1) {
+	if (strcmp(strim(line), "version 1")) {
 		PRINT_ERROR("%s: pr_state: invalid or missing version line",
 			    dev->virt_name);
 		res = -EINVAL;
@@ -2849,112 +2941,76 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	if (res != 0)
 		goto out_free;
 
-	/* Clear any existing PR state before applying the new one. */
-	scst_pr_remove_registrants(dev);
-	dev->pr_is_set = 0;
-	dev->pr_holder = NULL;
-
+	/* Keep the replacement private until every record has been checked. */
 	while ((line = strsep(&p, "\n")) != NULL) {
-		unsigned int rel_tgt_id, holder, tid_len;
-		unsigned long long key_ll;
-		int consumed = 0;
-		u8 *tid;
-		u32 i;
-		struct scst_dev_registrant *reg;
-		__be64 key;
-		const char *tid_hex;
-		unsigned int byte_val;
+		const char *field;
+		u8 holder;
 
-		if (line[0] == '\0')
+		line = strim(line);
+		if (!*line)
 			continue;
 
-		if (sscanf(line, "generation %u", &generation) == 1)
-			continue;
-
-		if (sscanf(line, "reservation %hhx %hhx",
-			   &pr_type, &pr_scope) == 2) {
-			has_reservation = true;
-			continue;
-		}
-
-		/*
-		 * "registrant <rel_tgt_id> <key_hex16> <holder> <tid_len> <tid_hex>"
-		 * %n is not counted in the sscanf return value.
-		 */
-		if (sscanf(line, "registrant %u %016llx %u %u %n",
-			   &rel_tgt_id, &key_ll, &holder,
-			   &tid_len, &consumed) < 4) {
-			PRINT_WARNING("%s: pr_state: unrecognized line: %.80s",
-				      dev->virt_name, line);
-			continue;
-		}
-
-		if (tid_len == 0 || tid_len > 512) {
-			PRINT_ERROR("%s: pr_state: invalid tid_len %u",
-				    dev->virt_name, tid_len);
-			res = -EINVAL;
-			goto out_unlock;
-		}
-
-		tid_hex = line + consumed;
-		if (strlen(tid_hex) < tid_len * 2) {
-			PRINT_ERROR("%s: pr_state: tid hex shorter than tid_len indicates",
-				    dev->virt_name);
-			res = -EINVAL;
-			goto out_unlock;
-		}
-
-		tid = kmalloc(tid_len, GFP_KERNEL);
-		if (!tid) {
-			res = -ENOMEM;
-			goto out_unlock;
-		}
-
-		for (i = 0; i < tid_len; i++) {
-			if (sscanf(tid_hex + 2 * i, "%02x", &byte_val) != 1) {
-				PRINT_ERROR("%s: pr_state: bad hex byte %u in tid",
-					    dev->virt_name, i);
-				kfree(tid);
-				res = -EINVAL;
+		field = scst_pr_next_field(&line);
+		if (!strcmp(field, "generation")) {
+			if (have_generation ||
+			    kstrtou32(scst_pr_next_field(&line), 10, &generation) || line)
+				goto invalid;
+			have_generation = true;
+		} else if (!strcmp(field, "reservation")) {
+			if (pr_type || kstrtou8(scst_pr_next_field(&line), 16, &pr_type) ||
+			    !scst_pr_type_valid(pr_type) ||
+			    kstrtou8(scst_pr_next_field(&line), 16, &pr_scope) ||
+			    pr_scope != SCOPE_LU || line)
+				goto invalid;
+		} else if (!strcmp(field, "registrant")) {
+			reg = scst_pr_parse_registrant(line, &regs, &holder);
+			if (IS_ERR(reg)) {
+				res = PTR_ERR(reg);
 				goto out_unlock;
 			}
-			tid[i] = (u8)byte_val;
+			nr_regs++;
+			if (holder) {
+				holder_reg = reg;
+				nr_holders++;
+			}
+		} else {
+			goto invalid;
 		}
-
-		key = cpu_to_be64(key_ll);
-		reg = scst_pr_add_registrant(dev, tid, (u16)rel_tgt_id,
-					     key, false);
-		kfree(tid);
-		if (!reg) {
-			res = -ENOMEM;
-			goto out_unlock;
-		}
-
-		if (holder)
-			holder_reg = reg;
 	}
 
+	if (!have_generation)
+		goto invalid;
+
+	if (pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG || pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG) {
+		if (!nr_regs || nr_holders != nr_regs)
+			goto invalid;
+	} else if (nr_holders != (pr_type ? 1 : 0)) {
+		goto invalid;
+	}
+
+	/* No more allocations or validation once the old state is removed. */
+	if (dev->pr_is_set)
+		scst_pr_clear_reservation(dev);
+	/* A binary PR file may have supplied a holder without a reservation. */
+	dev->pr_holder = NULL;
+	scst_pr_remove_registrants(dev);
+	list_for_each_entry_safe(reg, tmp, &regs, dev_registrants_list_entry) {
+		list_del(&reg->dev_registrants_list_entry);
+		scst_pr_link_registrant(dev, reg, false);
+	}
 	dev->pr_generation = generation;
+	if (pr_type)
+		scst_pr_set_holder(dev, holder_reg, pr_scope, pr_type);
+	goto out_unlock;
 
-	if (has_reservation) {
-		bool is_all_reg =
-			(pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG ||
-			 pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG);
-
-		if (!is_all_reg && !holder_reg) {
-			PRINT_ERROR("%s: pr_state: non-ALL_REG reservation but no holder",
-				    dev->virt_name);
-			res = -EINVAL;
-			goto out_unlock;
-		}
-
-		scst_pr_set_holder(dev, is_all_reg ? NULL : holder_reg,
-				   pr_scope, pr_type);
-	}
-
+invalid:
+	res = -EINVAL;
 out_unlock:
 	mutex_unlock(&dev->dev_pr_mutex);
-
+	list_for_each_entry_safe(reg, tmp, &regs, dev_registrants_list_entry) {
+		list_del(&reg->dev_registrants_list_entry);
+		scst_pr_free_registrant(reg);
+	}
 out_free:
 	kfree(kbuf);
 	return res;
