@@ -126,13 +126,16 @@ conform enforce --commit-msg-file <message-file>
 ### Analyzer tooling
 
 Set up a [local OSA-K checkout](scripts/README.md#local-analysis).
-It includes Checkpatch and its data files. To reproduce a CI result,
-check out the OSA-K commit recorded in the job's `osa-k.commit` artifact.
-From the SCST root, run
+It includes Checkpatch and its data files. Run the full local scan from
+the SCST root.
 
 ```sh
 "$OSA_K" run checkpatch --config-dir scripts/policy --project scst --require-coverage --audit
 ```
+
+To reproduce a CI job, follow the [analyzer CI guide](scripts/README.md#analyzer-ci).
+On pull requests, Checkpatch scans only the diff from the first parent
+to the GitHub merge commit.
 
 Record the kernel and tool versions when they affect diagnostics.
 Use [`make lint`](scripts/README.md#scst-linters) for SCST's own linters.
