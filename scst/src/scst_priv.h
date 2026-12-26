@@ -714,8 +714,6 @@ enum scst_exec_res scst_cmp_wr_local(struct scst_cmd *cmd);
 int scst_pr_init(struct scst_device *dev);
 void scst_pr_cleanup(struct scst_device *dev);
 
-void scst_vfs_unlink_and_put(struct path *path);
-
 int scst_copy_file(const char *src, const char *dest);
 
 struct scst_cmd *__scst_create_prepare_internal_cmd(const u8 *cdb, unsigned int cdb_len,

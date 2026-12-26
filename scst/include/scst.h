@@ -3039,6 +3039,9 @@ struct scst_device {
 	/* Persistent reservation scope */
 	u8 pr_scope;
 
+	/* Updated under dev_pr_mutex independently of the cluster_mode bit. */
+	bool force_pr_aptpl;
+
 	/* Data structures for managing PR data via the DLM */
 	struct scst_pr_dlm_data *pr_dlm;
 
@@ -6141,7 +6144,7 @@ int scst_remove_file(const char *name);
 void scst_set_tp_soft_threshold_reached_UA(struct scst_tgt_dev *tgt_dev);
 
 int scst_pr_set_cluster_mode(struct scst_device *dev, bool cluster_mode, const char *cl_dev_id);
-void scst_vfs_unlink_and_put(struct path *path);
+int scst_vfs_unlink_and_put(struct path *path);
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
 

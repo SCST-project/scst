@@ -7,6 +7,8 @@
 #include "scst.h"
 #endif
 
+#include "../../../scst_priv.h"
+#include "../../../scst_pres.h"
 #include "../../../scst_lib_test.h"
 #include "../../../scst_main_test.h"
 #include "../../../scst_dlm.h"
@@ -141,6 +143,467 @@ static void scst_empty_explicit_sg_buffers(struct kunit *test)
 }
 
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+static int dlm_test_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			 const char *name, void (*bast)(void *, int))
+{
+	struct dlm_ua_lvb *ua = kunit_get_current_test()->priv;
+
+	lksb->lksb.sb_lkid = 1;
+	if (mode == DLM_LOCK_CR && !strcmp(name, "pr_reg_00_ua_00"))
+		memcpy(ua, lksb->lksb.sb_lvbptr, sizeof(*ua));
+	return 0;
+}
+
+static void dlm_test_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const char *name)
+{
+	lksb->lksb.sb_lkid = 0;
+}
+
+static void scst_dlm_move_remote_registrant(struct kunit *test)
+{
+	struct scst_dev_registrant *reg;
+	struct scst_pr_dlm_data *dlm;
+	struct scst_device *dev;
+	struct dlm_ua_lvb *ua;
+	struct pr_reg_lvb *lvb;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	dlm = kunit_kzalloc(test, sizeof(*dlm), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dlm);
+	reg = kunit_kzalloc(test, sizeof(*reg), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	ua = kunit_kzalloc(test, sizeof(*ua), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ua);
+	test->priv = ua;
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_test_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+	scst_pr_init(dev);
+	spin_lock_init(&dev->dev_lock);
+	dev->cl_ops = &scst_dlm_cl_ops;
+	dev->pr_dlm = dlm;
+	mutex_init(&dlm->ls_mutex);
+	dlm->local_nodeid = 17;
+	reg->transport_id = kunit_kzalloc(test, TID_COMMON_SIZE, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, reg->transport_id);
+	dev->cl_ops->pr_init_reg(dev, reg);
+	list_add(&reg->dev_registrants_list_entry, &dev->dev_registrants_list);
+
+	/* New registrations take the local node. */
+	mutex_lock(&dlm->ls_mutex);
+	scst_copy_to_dlm(dev, NULL);
+	mutex_unlock(&dlm->ls_mutex);
+	KUNIT_EXPECT_EQ(test, reg->registered_by_nodeid, 17U);
+
+	/* Node 23 now owns the only survivor after slot zero was freed. */
+	scst_pr_write_lock(dev);
+	reg->registered_by_nodeid = 23;
+	reg->dlm_idx = 1;
+	scst_pr_send_ua_reg(dev, reg, scst_sense_reservation_released);
+	scst_pr_write_unlock(dev);
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&reg->pending_rem_ua_list));
+
+	mutex_lock(&dlm->ls_mutex);
+	scst_copy_to_dlm(dev, NULL);
+	mutex_unlock(&dlm->ls_mutex);
+	lvb = (void *)reg->lvb;
+	KUNIT_EXPECT_EQ(test, reg->dlm_idx, 0);
+	KUNIT_EXPECT_EQ(test, be32_to_cpu(lvb->registered_by_nodeid), 23U);
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(lvb->next_rem_ua_idx), 1);
+	KUNIT_EXPECT_TRUE(test, list_empty(&reg->pending_rem_ua_list));
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&reg->sent_rem_ua_list));
+	KUNIT_EXPECT_EQ(test, ua->key, UNIT_ATTENTION);
+	KUNIT_EXPECT_EQ(test, ua->asc, 0x2a);
+	KUNIT_EXPECT_EQ(test, ua->ascq, 0x04);
+
+	/* Send another UA before the receiving node acknowledges the first. */
+	scst_pr_write_lock(dev);
+	scst_pr_send_ua_reg(dev, reg, scst_sense_reservation_released);
+	scst_pr_write_unlock(dev);
+	mutex_lock(&dlm->ls_mutex);
+	scst_copy_to_dlm(dev, NULL);
+	mutex_unlock(&dlm->ls_mutex);
+	KUNIT_EXPECT_EQ(test, list_count_nodes(&reg->sent_rem_ua_list), 2U);
+
+	/* An acknowledgment resets the slot index and retires both UAs. */
+	reg->next_rem_ua_idx = 0;
+	mutex_lock(&dlm->ls_mutex);
+	scst_copy_to_dlm(dev, NULL);
+	mutex_unlock(&dlm->ls_mutex);
+	KUNIT_EXPECT_TRUE(test, list_empty(&reg->sent_rem_ua_list));
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(lvb->next_rem_ua_idx), 0);
+
+	scst_pr_write_lock(dev);
+	dev->cl_ops->pr_rm_reg(dev, reg);
+	scst_pr_write_unlock(dev);
+	mutex_destroy(&dlm->ls_mutex);
+}
+
+struct dlm_peer_fixture {
+	struct scst_pr_dlm_data dlm;
+	u32 nodes[2];
+	int toggles;
+	bool downgraded;
+	bool detach;
+};
+
+static int dlm_peer_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			 const char *name, void (*bast)(void *, int))
+{
+	struct kunit *test = kunit_get_current_test();
+	struct dlm_peer_fixture *f = test->priv;
+	struct scst_pr_dlm_data *dlm = &f->dlm;
+
+	lksb->lksb.sb_lkid = 1;
+	if (name && !strcmp(name, PR_LOCK)) {
+		/* The peer owns PR_LOCK and needs our pre-update downgrade. */
+		KUNIT_EXPECT_FALSE(test, mutex_is_locked(&dlm->ls_mutex));
+		if (mutex_is_locked(&dlm->ls_mutex))
+			return -ETIMEDOUT;
+		scst_pre_upd_work(&dlm->pre_upd_work);
+		KUNIT_EXPECT_TRUE(test, f->downgraded);
+		if (f->detach)
+			dlm->ls = NULL;
+	} else if (lksb == &dlm->pre_upd_lksb) {
+		f->downgraded = mode == DLM_LOCK_NL;
+	} else if (mode == DLM_LOCK_PR) {
+		KUNIT_EXPECT_TRUE(test, mutex_is_locked(&dlm->ls_mutex));
+		KUNIT_EXPECT_STREQ(test, name, f->toggles == 1 ? "pr_pre_17" : "pr_post_17");
+		f->toggles++;
+	}
+	return 0;
+}
+
+static void scst_dlm_reread_after_peer_update(struct kunit *test)
+{
+	struct dlm_peer_fixture *f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
+	struct scst_pr_dlm_data *dlm;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	test->priv = f;
+	dlm = &f->dlm;
+	mutex_init(&dlm->ls_mutex);
+	dlm->ls = (void *)dlm;
+	f->nodes[0] = 17;
+	f->nodes[1] = 23;
+	dlm->nodeid = f->nodes;
+	dlm->local_nodeid = 23;
+	dlm->participants = ARRAY_SIZE(f->nodes);
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_peer_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+
+	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	KUNIT_EXPECT_EQ(test, f->toggles, 3);
+
+	/* Teardown won PR_LOCK. Do not notify peers after detachment. */
+	f->detach = true;
+	f->downgraded = false;
+	f->toggles = 0;
+	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	KUNIT_EXPECT_EQ(test, f->toggles, 0);
+	KUNIT_EXPECT_TRUE(test, f->downgraded);
+	mutex_destroy(&dlm->ls_mutex);
+}
+
+struct dlm_nexus_fixture {
+	struct scst_pr_dlm_data dlm;
+	struct scst_device dev;
+	struct scst_tgt tgt;
+	struct scst_tgt_dev td;
+	struct scst_session sess;
+	struct pr_reg_lvb slot;
+};
+
+static int dlm_nexus_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			  const char *name, void (*bast)(void *, int))
+{
+	const struct dlm_nexus_fixture *f = kunit_get_current_test()->priv;
+	const struct dlm_ua_lvb ua = {
+		.version = 1, .key = UNIT_ATTENTION, .asc = 0x2a, .ascq = 0x04,
+	};
+
+	lksb->lksb.sb_lkid = 1;
+	if (mode == DLM_LOCK_PW && !(flags & DLM_LKF_CONVERT)) {
+		if (!strcmp(name, "pr_reg_00"))
+			memcpy(lksb->lksb.sb_lvbptr, &f->slot, sizeof(f->slot));
+		else if (!strcmp(name, "pr_reg_00_ua_00"))
+			memcpy(lksb->lksb.sb_lvbptr, &ua, sizeof(ua));
+	}
+	return 0;
+}
+
+static void dlm_move_nexus(struct kunit *test, bool late_login)
+{
+	struct scst_dev_registrant *reg;
+	struct dlm_nexus_fixture *f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
+	struct scst_tgt_dev_UA *ua, *tmp;
+	struct scst_device *dev;
+	struct pr_lvb *lvb;
+	bool modified = false;
+	int res;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	test->priv = f;
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_nexus_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+
+	dev = &f->dev;
+	scst_pr_init(dev);
+	spin_lock_init(&dev->dev_lock);
+	INIT_LIST_HEAD(&dev->dev_tgt_dev_list);
+	dev->cl_ops = &scst_dlm_cl_ops;
+	dev->pr_dlm = &f->dlm;
+	mutex_init(&f->dlm.ls_mutex);
+	f->dlm.local_nodeid = 23;
+	f->td.dev = dev;
+	f->td.sess = &f->sess;
+	f->sess.tgt = &f->tgt;
+	f->sess.transport_id = f->slot.tid;
+	f->tgt.rel_tgt_id = 2;
+	spin_lock_init(&f->td.tgt_dev_lock);
+	INIT_LIST_HEAD(&f->td.UA_list);
+	if (!late_login)
+		list_add(&f->td.dev_tgt_dev_list_entry, &dev->dev_tgt_dev_list);
+
+	/* Node 17 created both registrations. Node 23 serves port 2. */
+	lvb = (void *)f->dlm.lvb;
+	lvb->nr_registrants = cpu_to_be32(1);
+	f->slot.version = 1;
+	f->slot.registered_by_nodeid = cpu_to_be32(17);
+	f->slot.rel_tgt_id = cpu_to_be16(2);
+	f->slot.key = cpu_to_be64(1);
+	mutex_lock(&scst_mutex);
+	mutex_lock(&f->dlm.ls_mutex);
+	res = scst_copy_from_dlm(dev, NULL, &modified);
+	KUNIT_EXPECT_EQ(test, res, 0);
+	scst_pr_write_lock(dev);
+	reg = scst_pr_find_reg(dev, f->slot.tid, 2);
+	scst_pr_write_unlock(dev);
+	KUNIT_EXPECT_NOT_NULL(test, reg);
+	if (!reg)
+		goto out;
+
+	/* Removing a different port moves this registration from slot 3 to 0. */
+	reg->dlm_idx = 3;
+	scst_copy_to_dlm(dev, NULL);
+	memcpy(&f->slot, reg->lvb, sizeof(f->slot));
+	if (late_login) {
+		KUNIT_EXPECT_EQ(test, be32_to_cpu(f->slot.registered_by_nodeid), 17U);
+		KUNIT_EXPECT_NULL(test, reg->tgt_dev);
+		list_add(&f->td.dev_tgt_dev_list_entry, &dev->dev_tgt_dev_list);
+		KUNIT_EXPECT_EQ(test, scst_pr_init_tgt_dev(&f->td), 0);
+	} else {
+		KUNIT_EXPECT_EQ(test, be32_to_cpu(f->slot.registered_by_nodeid), 23U);
+	}
+	KUNIT_EXPECT_PTR_EQ(test, f->td.registrant, reg);
+
+	/* Import RESERVATIONS RELEASED from node 17 at the new slot. */
+	f->slot.next_rem_ua_idx = cpu_to_be16(1);
+	res = scst_copy_from_dlm(dev, NULL, &modified);
+	KUNIT_EXPECT_EQ(test, res, 0);
+	KUNIT_EXPECT_EQ(test, reg->registered_by_nodeid, 23U);
+	KUNIT_EXPECT_EQ(test, reg->next_rem_ua_idx, 0);
+	KUNIT_EXPECT_TRUE(test, modified);
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&f->td.UA_list));
+	list_for_each_entry_safe(ua, tmp, &f->td.UA_list, UA_list_entry) {
+		KUNIT_EXPECT_EQ(test, ua->UA_sense_buffer[12], 0x2a);
+		KUNIT_EXPECT_EQ(test, ua->UA_sense_buffer[13], 0x04);
+		spin_lock_bh(&f->td.tgt_dev_lock);
+		scst_tgt_dev_del_free_UA(&f->td, ua);
+		spin_unlock_bh(&f->td.tgt_dev_lock);
+	}
+out:
+	scst_pr_write_lock(dev);
+	scst_pr_clear_dev(dev);
+	scst_pr_write_unlock(dev);
+	mutex_unlock(&f->dlm.ls_mutex);
+	mutex_unlock(&scst_mutex);
+	mutex_destroy(&f->dlm.ls_mutex);
+}
+
+static void scst_dlm_move_local_registrant(struct kunit *test)
+{
+	dlm_move_nexus(test, false);
+}
+
+static void scst_dlm_login_after_move(struct kunit *test)
+{
+	dlm_move_nexus(test, true);
+}
+
+static int dlm_cancel_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			   const char *name, void (*bast)(void *, int))
+{
+	struct kunit *test = kunit_get_current_test();
+
+	KUNIT_EXPECT_STREQ(test, name, PR_LOCK);
+	lksb->lksb.sb_lkid = 42;
+	lksb->lksb.sb_status = -DLM_ECANCEL;
+	return -ETIMEDOUT;
+}
+
+static void scst_dlm_cancelled_command(struct kunit *test)
+{
+	struct scst_pr_dlm_data *dlm;
+	struct scst_device *dev;
+	struct scst_lksb lksb;
+	bool locked;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	dlm = kunit_kzalloc(test, sizeof(*dlm), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dlm);
+	scst_pr_init(dev);
+	spin_lock_init(&dev->dev_lock);
+	dev->cl_ops = &scst_dlm_cl_ops;
+	dev->pr_dlm = dlm;
+	dlm->ls = (void *)dlm;
+	mutex_init(&dlm->ls_mutex);
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_cancel_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+
+	/* A reset must leave the TM thread free to run the pending PR abort. */
+	scst_res_lock(dev, &lksb);
+	locked = mutex_is_locked(&dlm->ls_mutex);
+	scst_res_unlock(dev, &lksb);
+	KUNIT_EXPECT_FALSE(test, locked);
+	KUNIT_EXPECT_NULL(test, lksb.pr_dlm);
+	KUNIT_EXPECT_EQ(test, lksb.lksb.sb_lkid, 42U);
+
+	dev->cl_ops->pr_write_lock(dev, &lksb);
+	KUNIT_EXPECT_FALSE(test, mutex_is_locked(&dlm->ls_mutex));
+	dev->cl_ops->pr_write_unlock(dev, &lksb);
+	KUNIT_EXPECT_NULL(test, lksb.pr_dlm);
+	KUNIT_EXPECT_EQ(test, lksb.lksb.sb_lkid, 42U);
+	mutex_destroy(&dlm->ls_mutex);
+}
+
+struct dlm_join_fixture {
+	struct scst_device dev;
+	struct scst_pr_dlm_data dlm;
+	int toggles;
+	int imports;
+	bool repaired;
+};
+
+static int dlm_join_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			 const char *name, void (*bast)(void *, int))
+{
+	struct kunit *test = kunit_get_current_test();
+	struct dlm_join_fixture *f = test->priv;
+
+	lksb->lksb.sb_lkid = 1;
+	if (mode == DLM_LOCK_PR) {
+		KUNIT_EXPECT_STREQ(test, name, f->toggles == 1 ? "pr_pre_join_17" :
+				   "pr_post_join_17");
+		f->toggles++;
+	} else if (mode == DLM_LOCK_PW && (flags & DLM_LKF_CONVERT)) {
+		/* The responder has now dropped the post-join lock and may leave. */
+		KUNIT_EXPECT_EQ(test, f->toggles, 3);
+		KUNIT_EXPECT_PTR_EQ(test, lksb, &f->dlm.data_lksb);
+		f->repaired = true;
+	} else if (mode == DLM_LOCK_PW) {
+		struct pr_reg_lvb *slot = (void *)lksb->lksb.sb_lvbptr;
+
+		KUNIT_EXPECT_STREQ(test, name, "pr_reg_00");
+		f->imports++;
+		if (!f->repaired) {
+			lksb->lksb.sb_flags = DLM_SBF_VALNOTVALID;
+			return 0;
+		}
+		slot->version = 1;
+		slot->key = cpu_to_be64(11);
+		slot->rel_tgt_id = cpu_to_be16(2);
+		slot->is_holder = 1;
+	}
+	return 0;
+}
+
+static void scst_dlm_join_after_repair(struct kunit *test)
+{
+	struct dlm_join_fixture *f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
+	struct scst_device *dev;
+	struct pr_lvb *lvb;
+	u32 peer = 17;
+	int res;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	test->priv = f;
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_join_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+	dev = &f->dev;
+	scst_pr_init(dev);
+	spin_lock_init(&dev->dev_lock);
+	INIT_LIST_HEAD(&dev->dev_tgt_dev_list);
+	dev->virt_name = "join-test";
+	dev->cl_ops = &scst_dlm_cl_ops;
+	dev->pr_dlm = &f->dlm;
+	f->dlm.dev = dev;
+	f->dlm.local_nodeid = 23;
+	f->dlm.participants = 1;
+	f->dlm.nodeid = &peer;
+	mutex_init(&f->dlm.ls_mutex);
+	lvb = (void *)f->dlm.lvb;
+	lvb->version = 1;
+	lvb->nr_registrants = cpu_to_be32(1);
+	lvb->pr_is_set = 1;
+	lvb->pr_type = TYPE_EXCLUSIVE_ACCESS;
+	mutex_lock(&f->dlm.ls_mutex);
+	res = scst_dlm_join_data(dev, NULL);
+	KUNIT_EXPECT_EQ(test, res, 0);
+	KUNIT_EXPECT_EQ(test, f->imports, 2);
+	KUNIT_EXPECT_TRUE(test, dev->cl_ops->pr_is_set(dev));
+	KUNIT_EXPECT_EQ(test, dev->pr_type, TYPE_EXCLUSIVE_ACCESS);
+	KUNIT_EXPECT_NOT_NULL(test, dev->pr_holder);
+	if (dev->pr_holder)
+		KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 11ULL);
+	scst_pr_write_lock(dev);
+	scst_pr_clear_dev(dev);
+	scst_pr_write_unlock(dev);
+	mutex_unlock(&f->dlm.ls_mutex);
+	mutex_destroy(&f->dlm.ls_mutex);
+}
+
+static struct workqueue_struct *dlm_fail_workqueue(const char *name, const char *suffix)
+{
+	int *remaining = kunit_get_current_test()->priv;
+
+	(*remaining)--;
+	if (!*remaining)
+		return NULL;
+	return alloc_ordered_workqueue("%s_%s", 0, name, suffix);
+}
+
+static int dlm_unexpected_join(char **entries)
+{
+	KUNIT_FAIL(kunit_get_current_test(), "lockspace setup with a missing workqueue");
+	return -EIO;
+}
+
+static void scst_dlm_workqueue_failures(struct kunit *test)
+{
+	struct scst_device *dev;
+	int i, remaining;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	scst_pr_init(dev);
+	dev->virt_name = "wq-test";
+	dev->cl_ops = &scst_dlm_cl_ops;
+	test->priv = &remaining;
+	kunit_activate_static_stub(test, scst_dlm_create_wq, dlm_fail_workqueue);
+	kunit_activate_static_stub(test, scst_dlm_read_nodeids, dlm_unexpected_join);
+	for (i = 1; i <= 3; i++) {
+		remaining = i;
+		KUNIT_EXPECT_EQ(test, dev->cl_ops->pr_init(dev, "test"), -ENOMEM);
+		KUNIT_EXPECT_EQ(test, remaining, 0);
+		KUNIT_EXPECT_NULL(test, dev->pr_dlm);
+		if (dev->pr_dlm)
+			dev->cl_ops->pr_cleanup(dev);
+	}
+	test->priv = NULL;
+}
+
 static int scst_dlm_read_nodeids_error(char **entries)
 {
 	struct kunit *test = kunit_get_current_test();
@@ -350,6 +813,13 @@ static struct kunit_case scst_lib_cases[] = {
 	KUNIT_CASE(scst_lun_unaligned_encoding),
 	KUNIT_CASE(scst_cdb_trace_bounds),
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	KUNIT_CASE(scst_dlm_move_remote_registrant),
+	KUNIT_CASE(scst_dlm_move_local_registrant),
+	KUNIT_CASE(scst_dlm_login_after_move),
+	KUNIT_CASE(scst_dlm_cancelled_command),
+	KUNIT_CASE(scst_dlm_join_after_repair),
+	KUNIT_CASE(scst_dlm_workqueue_failures),
+	KUNIT_CASE(scst_dlm_reread_after_peer_update),
 	KUNIT_CASE(scst_dlm_directory_error_preserves_membership),
 #endif
 	KUNIT_CASE(scst_port_id_boundaries),

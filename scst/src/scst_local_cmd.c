@@ -671,6 +671,11 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (scst_is_not_reservation_holder(dev, cmd->sess)) {
 		scst_res_unlock(dev, &pr_lksb);
 		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
@@ -724,6 +729,11 @@ enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 
 	/*
 	 * The device could be RELEASED behind us, if RESERVING session
@@ -917,6 +927,10 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	dev->cl_ops->pr_write_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_set_busy(cmd);
+		goto out_unlock;
+	}
 
 	/*
 	 * Check if tgt_dev already registered. Also by this check we make

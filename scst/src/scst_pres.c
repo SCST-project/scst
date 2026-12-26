@@ -51,6 +51,7 @@
 #endif
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -706,6 +707,23 @@ out:
 	TRACE_EXIT();
 }
 
+/* The version 1 file stores these fields consecutively in host byte order. */
+struct scst_pr_file_header {
+	u64 sign;
+	u64 version;
+	u8 aptpl;
+	u8 pr_is_set;
+	u8 type;
+	u8 scope;
+} __packed;
+
+static const struct scst_pr_file_header scst_pr_empty_header = {
+	.sign = SCST_PR_FILE_SIGN,
+	.version = SCST_PR_FILE_VERSION,
+	.type = TYPE_UNSPECIFIED,
+	.scope = SCOPE_LU,
+};
+
 /* Called under scst_mutex */
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
@@ -713,8 +731,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	struct file *file = NULL;
 	char *buf = NULL;
 	loff_t file_size, pos, data_size;
-	u64 sign, version;
-	u8 pr_is_set, aptpl;
+	const struct scst_pr_file_header *header;
 	__be64 key;
 	u16 rel_tgt_id;
 
@@ -726,6 +743,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 
 	TRACE_PR("Loading persistent file '%s'", file_name);
 
+	BUILD_BUG_ON(sizeof(*header) != 20);
 	file_size = scst_file_or_bdev_size(file_name);
 	if (file_size < 0) {
 		res = file_size;
@@ -758,43 +776,36 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	if (rc != file_size) {
 		PRINT_ERROR("Unable to read file '%s' - error %d",
 			    file_name, rc);
-		res = rc;
+		res = rc < 0 ? rc : -EIO;
 		goto out_close;
 	}
 
-	data_size = 0;
-	data_size += sizeof(sign);
-	data_size += sizeof(version);
-	data_size += sizeof(aptpl);
-	data_size += sizeof(pr_is_set);
-	data_size += sizeof(dev->pr_type);
-	data_size += sizeof(dev->pr_scope);
-
+	data_size = sizeof(*header);
 	if (file_size < data_size) {
 		res = -EINVAL;
 		PRINT_ERROR("Invalid file '%s' - size too small", file_name);
 		goto out_close;
 	}
 
-	pos = 0;
-
-	sign = get_unaligned((u64 *)&buf[pos]);
-	if (sign != SCST_PR_FILE_SIGN) {
+	header = (const void *)buf;
+	if (header->sign != SCST_PR_FILE_SIGN || header->version != SCST_PR_FILE_VERSION) {
 		res = -EINVAL;
-		PRINT_ERROR("Invalid persistent file signature %016llx (expected %016llx)",
-			    sign, SCST_PR_FILE_SIGN);
+		PRINT_ERROR("Invalid PR file '%s' signature %016llx version %016llx",
+			    file_name, header->sign, header->version);
 		goto out_close;
 	}
-	pos += sizeof(sign);
 
-	version = get_unaligned((u64 *)&buf[pos]);
-	if (version != SCST_PR_FILE_VERSION) {
+	/*
+	 * Unlink may have failed. Only a complete, explicitly empty
+	 * header supersedes old registration records left in the file.
+	 * A short backup of an active reservation is not a CLEAR.
+	 */
+	if (!memcmp(header, &scst_pr_empty_header, sizeof(*header)))
+		file_size = data_size;
+	else if (file_size <= data_size + 1) {
 		res = -EINVAL;
-		PRINT_ERROR("Invalid persistent file version %016llx (expected %016llx)",
-			    version, SCST_PR_FILE_VERSION);
 		goto out_close;
 	}
-	pos += sizeof(version);
 
 	while (data_size + 1 < file_size) {
 		const u8 *tid;
@@ -813,19 +824,12 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		}
 	}
 
-	aptpl = buf[pos];
-	dev->pr_aptpl = aptpl ? 1 : 0;
-	pos += sizeof(aptpl);
-
-	pr_is_set = buf[pos];
-	dev->pr_is_set = pr_is_set ? 1 : 0;
-	pos += sizeof(pr_is_set);
-
-	dev->pr_type = buf[pos];
-	pos += sizeof(dev->pr_type);
-
-	dev->pr_scope = buf[pos];
-	pos += sizeof(dev->pr_scope);
+	dev->pr_aptpl = !!header->aptpl;
+	dev->pr_is_set = !!header->pr_is_set;
+	dev->pr_type = header->type;
+	dev->pr_scope = header->scope;
+	dev->pr_holder = NULL;
+	pos = sizeof(*header);
 
 	while (pos + 1 < file_size) {
 		u8 is_holder;
@@ -900,91 +904,34 @@ out:
 	return res;
 }
 
-static void scst_pr_remove_device_files(struct scst_device *dev)
+static int scst_pr_write_device_file(const struct scst_device *dev)
 {
-	TRACE_ENTRY();
-
-	scst_assert_pr_mutex_held(dev);
-
-	if (dev->pr_file_name)
-		scst_remove_file(dev->pr_file_name);
-	if (dev->pr_file_name1)
-		scst_remove_file(dev->pr_file_name1);
-
-	TRACE_EXIT();
-}
-
-/* Must be called under dev_pr_mutex */
-void scst_pr_sync_device_file(struct scst_device *dev)
-{
-	int res = 0;
+	const struct scst_pr_file_header header = {
+		.version = SCST_PR_FILE_VERSION,
+		.aptpl = dev->pr_aptpl,
+		.pr_is_set = dev->pr_is_set,
+		.type = dev->pr_type,
+		.scope = dev->pr_scope,
+	};
+	const char *name = dev->pr_file_name;
+	struct scst_dev_registrant *reg;
 	struct file *file;
 	loff_t pos = 0;
 	u64 sign;
-	u64 version;
-	u8 pr_is_set, aptpl;
-	struct scst_dev_registrant *reg;
+	int res;
 
-	TRACE_ENTRY();
-
-	scst_assert_pr_mutex_held(dev);
-
-	if (dev->pr_aptpl == 0 || list_empty(&dev->dev_registrants_list)) {
-		scst_pr_remove_device_files(dev);
-		goto out;
-	}
-
-	scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
-
-	file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	file = scst_filp_open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file)) {
 		res = PTR_ERR(file);
-		PRINT_ERROR("Unable to (re)create PR file '%s' - error %d",
-			    dev->pr_file_name, res);
-		goto out;
+		PRINT_ERROR("Unable to open PR file '%s' - error %d", name, res);
+		return res;
 	}
 
-	TRACE_PR("Updating pr file '%s'", dev->pr_file_name);
+	TRACE_PR("Updating pr file '%s'", name);
 
-	/*
-	 * signature
-	 */
-	sign = 0;
-	pos = 0;
-	res = kernel_write(file, &sign, sizeof(sign), &pos);
-	if (res != sizeof(sign))
-		goto write_error;
-
-	/*
-	 * version
-	 */
-	version = SCST_PR_FILE_VERSION;
-	res = kernel_write(file, &version, sizeof(version), &pos);
-	if (res != sizeof(version))
-		goto write_error;
-
-	/*
-	 * APTPL
-	 */
-	aptpl = dev->pr_aptpl;
-	res = kernel_write(file, &aptpl, sizeof(aptpl), &pos);
-	if (res != sizeof(aptpl))
-		goto write_error;
-
-	/*
-	 * reservation
-	 */
-	pr_is_set = dev->pr_is_set;
-	res = kernel_write(file, &pr_is_set, sizeof(pr_is_set), &pos);
-	if (res != sizeof(pr_is_set))
-		goto write_error;
-
-	res = kernel_write(file, &dev->pr_type, sizeof(dev->pr_type), &pos);
-	if (res != sizeof(dev->pr_type))
-		goto write_error;
-
-	res = kernel_write(file, &dev->pr_scope, sizeof(dev->pr_scope), &pos);
-	if (res != sizeof(dev->pr_scope))
+	/* Publish the signature only after all records have reached disk. */
+	res = kernel_write(file, &header, sizeof(header), &pos);
+	if (res != sizeof(header))
 		goto write_error;
 
 	/*
@@ -1034,42 +981,90 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto write_error_close;
 	}
 
-	res = 0;
-
-	filp_close(file, NULL);
-
-out:
-	if (res != 0) {
-		PRINT_CRIT_ERROR("Unable to save persistent information (device %s)",
-				 dev->virt_name);
-		 /*
-		  * It's safer to not return any error to the initiator and expect
-		  * operator's intervention to be able to save the PR's state next
-		  * time, than to screw up all the interactions with this initiator.
-		  */
-	}
-
-	TRACE_EXIT();
-	return;
+	return filp_close(file, NULL);
 
 write_error:
-	PRINT_ERROR("Error writing to '%s' - error %d", dev->pr_file_name, res);
+	PRINT_ERROR("Error writing to '%s' - error %d", name, res);
+	if (res >= 0)
+		res = -EIO;
 
 write_error_close:
 	filp_close(file, NULL);
+	scst_remove_file(name);
+	return res;
+}
 
-	{
-		struct path path;
-		int rc;
+SCST_KUNIT_VISIBLE
+int scst_pr_write_empty_header(struct file *file)
+{
+	loff_t pos = 0;
+	int res;
 
-		rc = scst_kern_path(dev->pr_file_name, 0, &path);
-		if (!rc)
-			scst_vfs_unlink_and_put(&path);
-		else
-			TRACE_PR("Unable to lookup '%s' - error %d",
-				 dev->pr_file_name, rc);
+	SCST_KUNIT_REDIRECT(scst_pr_write_empty_header, file);
+	res = kernel_write(file, &scst_pr_empty_header, sizeof(scst_pr_empty_header), &pos);
+	if (res != sizeof(scst_pr_empty_header))
+		return res < 0 ? res : -EIO;
+	return vfs_fsync(file, 1);
+}
+
+static int scst_pr_remove_device_file(const char *name)
+{
+	struct file *file;
+	int res, rc;
+
+	if (!name)
+		return 0;
+
+	res = scst_remove_file(name);
+	if (!res || res == -ENOENT)
+		return 0;
+
+	/*
+	 * A shared directory may deny unlink but allow writes. Do not
+	 * truncate the only copy before a write that can fail. Retry a
+	 * transient error once, always starting at the first byte.
+	 */
+	file = scst_filp_open(name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+	if (IS_ERR(file))
+		return PTR_ERR(file) == -ENOENT ? 0 : PTR_ERR(file);
+	res = -EINVAL;
+	if (S_ISREG(file_inode(file)->i_mode)) {
+		res = scst_pr_write_empty_header(file);
+		if (res)
+			res = scst_pr_write_empty_header(file);
 	}
-	goto out;
+	rc = filp_close(file, NULL);
+	return res ? res : rc;
+}
+
+/* Must be called under dev_pr_mutex */
+void scst_pr_sync_device_file(struct scst_device *dev)
+{
+	int res;
+
+	TRACE_ENTRY();
+
+	scst_assert_pr_mutex_held(dev);
+
+	if (!dev->pr_aptpl || list_empty(&dev->dev_registrants_list)) {
+		int backup_res;
+
+		/* Either file can be used to restore state on the next load. */
+		res = scst_pr_remove_device_file(dev->pr_file_name);
+		backup_res = scst_pr_remove_device_file(dev->pr_file_name1);
+		if (!res)
+			res = backup_res;
+	} else {
+		scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
+		res = scst_pr_write_device_file(dev);
+	}
+
+	/* Do not fail an already completed PR operation at the initiator. */
+	if (res)
+		PRINT_CRIT_ERROR("Unable to save persistent information (device %s, error %d)",
+				 dev->virt_name, res);
+
+	TRACE_EXIT();
 }
 
 /**
@@ -1453,40 +1448,18 @@ static void scst_pr_unregister(struct scst_device *dev, struct scst_dev_registra
 /* Called with dev_pr_mutex locked, no IRQ */
 static void scst_pr_unregister_all_tg_pt(struct scst_device *dev, const u8 *transport_id)
 {
-	struct scst_tgt_template *tgtt;
-	u8 proto_id = transport_id[0] & 0x0f;
+	struct scst_dev_registrant *reg, *tmp;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
 
-	/*
-	 * We can't use scst_mutex here since the caller already holds
-	 * dev_pr_mutex.
-	 */
-	mutex_lock(&scst_mutex2);
-
-	list_for_each_entry(tgtt, &scst_template_list, scst_template_list_entry) {
-		struct scst_tgt *tgt;
-
-		if (!tgtt->get_initiator_port_transport_id)
-			continue;
-
-		list_for_each_entry(tgt, &tgtt->tgt_list, tgt_list_entry) {
-			struct scst_dev_registrant *reg;
-
-			if (tgtt->get_initiator_port_transport_id(tgt, NULL, NULL) != proto_id)
-				continue;
-
-			reg = scst_pr_find_reg(dev, transport_id, tgt->rel_tgt_id);
-			if (!reg)
-				continue;
-
+	/* Remote ALUA ports have registrations but no local target object. */
+	list_for_each_entry_safe(reg, tmp, &dev->dev_registrants_list,
+				 dev_registrants_list_entry) {
+		if (tid_equal(reg->transport_id, transport_id))
 			scst_pr_unregister(dev, reg);
-		}
 	}
-
-	mutex_unlock(&scst_mutex2);
 
 	TRACE_EXIT();
 }
@@ -1673,6 +1646,11 @@ out_rollback:
 	goto out;
 }
 
+static void scst_pr_set_aptpl(struct scst_device *dev, bool requested)
+{
+	dev->pr_aptpl = requested || dev->force_pr_aptpl;
+}
+
 /* Called with dev_pr_mutex locked, no IRQ */
 void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 {
@@ -1747,7 +1725,7 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -1808,7 +1786,7 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -1948,7 +1926,7 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 
 	dev->pr_generation++;
 
-	dev->pr_aptpl = aptpl;
+	scst_pr_set_aptpl(dev, aptpl);
 
 	scst_pr_dump_prs(dev, false);
 
@@ -2847,6 +2825,12 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	res = mutex_lock_interruptible(&dev->dev_pr_mutex);
 	if (res != 0)
 		goto out_free;
+
+	/* Text imports neither carry APTPL nor update the PR files. */
+	if (dev->force_pr_aptpl) {
+		res = -EOPNOTSUPP;
+		goto out_unlock;
+	}
 
 	/* Clear any existing PR state before applying the new one. */
 	scst_pr_remove_registrants(dev);

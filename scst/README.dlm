@@ -30,8 +30,11 @@ Validate fencing and recovery on a disposable cluster before exporting real
 storage.
 
 Every node that accesses the same logical device must use the same stable
-t10_dev_id. Enabling cluster_mode selects DLM-backed persistent-reservation
-handling and may create or join the lockspace derived from that identifier.
+t10_dev_id. Enabling cluster_mode creates or joins the lockspace derived
+from that identifier. If a registration has an invalid lock value block,
+the joining node requests a fresh copy from its peers and reads it before
+completing the join. A failed join leaves cluster_mode disabled. Restore
+cluster membership and retry activation before enabling the target ports.
 
 
 Startup and shutdown ordering

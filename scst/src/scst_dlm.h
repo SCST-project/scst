@@ -42,14 +42,16 @@
  *
  * Lock order when using the DLM (from outer to inner):
  * - scst_mutex;
- * - ls_cr_mutex;
- * - ls_mutex;
  * - PR_LOCK;
+ * - ls_mutex;
  * - PR_PRE_UPDATE_LOCK, PR_POST_UPDATE_LOCK, PR_PRE_JOIN_LOCK,
  *   PR_POST_JOIN_LOCK;
  * - PR_DATA_LOCK;
  * - PR_REG_LOCK;
  * - dev_pr_mutex / dev_lock.
+ *
+ * Only lockspace creation may take PR_LOCK under ls_mutex. No peer
+ * can be waiting on our notification locks before we create them.
  */
 struct scst_pr_dlm_data {
 	/* Backpointer to the SCST device. */
@@ -57,9 +59,6 @@ struct scst_pr_dlm_data {
 
 	/* Lockspace name suffix. */
 	const char *cl_dev_id;
-
-	/* Mutex that protects initialization of the lockspace pointer. */
-	struct mutex ls_cr_mutex;
 
 	/* Mutex that protects the lock status blocks. */
 	struct mutex ls_mutex;
@@ -69,9 +68,6 @@ struct scst_pr_dlm_data {
 	 * reservation and SPC-2 reservation data for device @dev.
 	 */
 	dlm_lockspace_t *ls;
-
-	/* Time of the latest lockspace creation attempt. */
-	unsigned long latest_lscr_attempt;
 
 	/* Corosync node ID of the local node. */
 	u32 local_nodeid;
@@ -144,8 +140,8 @@ struct pr_lvb {
  * @version:	version of this structure
  * @is_holder:	whether or not holding the reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
- * @registered_by_nodeid: Corosync node ID of the node holding that
- *		made the registration.
+ * @registered_by_nodeid: Corosync node ID of the UA recipient, initially
+ *		the node that created the registration.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
  * @pad:	Ensure this struct is a multiple of 8 bytes
  */
