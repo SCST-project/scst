@@ -9,7 +9,9 @@ For GitHub Actions, see [CI](CI.md).
 ## Requirements
 
 Build against a configured and prepared kernel tree with `CONFIG_KUNIT=y/m`.
-The iSER test module also requires `CONFIG_INFINIBAND=y/m`.
+`kunit-build` always builds the iSER and FCST test modules, regardless of
+`KUNIT_LABEL`. Enable `CONFIG_INFINIBAND=y/m` for iSER and `CONFIG_LIBFC=y/m`
+for FCST.
 Run tests in a disposable VM: ordinary SCST initialization discovers SCSI devices.
 The runner requires Python 3.11+, kmod utilities, native KUnit autorun control,
 `CONFIG_DEBUG_FS=y`, `CONFIG_KUNIT_DEBUGFS=y`, and debugfs mounted at
@@ -73,6 +75,7 @@ files. Base labels come directly from suite registrations:
 | `scst_vdisk.ko` | `VDISK` |
 | `scst_user.ko` | `USER` |
 | `iscsi-scst.ko` | `ISCSI` |
+| `fcst.ko` | `FCST` |
 | `isert-scst.ko` | `ISER` |
 | `qla2x00tgt.ko` | `QLA` |
 
