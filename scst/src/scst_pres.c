@@ -754,6 +754,11 @@ static size_t scst_pr_image_size(const u8 *buf, size_t len)
 	return pos == len ? pos : 0;
 }
 
+static bool scst_pr_valid_file(const u8 *buf, size_t len)
+{
+	return scst_pr_image_size(buf, len) != 0;
+}
+
 /* Called under scst_mutex */
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
@@ -882,8 +887,10 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 	}
 
 	res = scst_pr_do_load_device_file(dev, dev->pr_file_name);
-	if (res == 0)
+	if (res == 0) {
+		dev->pr_loaded_from_backup = 0;
 		goto out_dump;
+	}
 	if (res == -ENOMEM)
 		goto out;
 
@@ -895,6 +902,7 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 			res = rc;
 		goto out;
 	}
+	dev->pr_loaded_from_backup = 1;
 
 out_dump:
 	if (list_empty(&dev->dev_registrants_list))
@@ -996,7 +1004,12 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
+	/* A transient read failure can hide a newer, intact primary. */
+	if (dev->pr_loaded_from_backup)
+		res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
+					       SCST_PR_FILE_LIMIT, scst_pr_valid_file);
+	else
+		res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
 	if (res) {
 		PRINT_ERROR("Unable to back up PR file '%s' - error %d",
 			    dev->pr_file_name, res);
@@ -1101,7 +1114,7 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto write_error_close;
 	}
 
-	res = 0;
+	dev->pr_loaded_from_backup = 0;
 
 	filp_close(file, NULL);
 
@@ -1277,6 +1290,7 @@ int scst_pr_init_dev(struct scst_device *dev)
 	if (res == -ENOENT) {
 		/* A new file pair starts with no persistent registrations. */
 		dev->pr_aptpl = 0;
+		dev->pr_loaded_from_backup = 0;
 		res = 0;
 	}
 
