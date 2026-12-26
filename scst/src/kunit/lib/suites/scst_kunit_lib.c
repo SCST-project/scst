@@ -233,6 +233,8 @@ static void scst_dlm_reread_after_peer_update(struct kunit *test)
 	dlm = &f->dlm;
 	mutex_init(&dlm->ls_mutex);
 	dlm->ls = (void *)dlm;
+	dlm->pre_upd_lksb.lksb.sb_lkid = 40;
+	dlm->post_upd_lksb.lksb.sb_lkid = 42;
 	f->nodes[0] = 17;
 	f->nodes[1] = 23;
 	dlm->nodeid = f->nodes;

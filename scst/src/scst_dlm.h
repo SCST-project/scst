@@ -20,6 +20,7 @@
 #define __SCST_PRES_DLM_H
 
 #include <linux/dlm.h>
+#include <linux/llist.h>
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 
@@ -72,6 +73,9 @@ struct scst_pr_dlm_data {
 	 * reservation and SPC-2 reservation data for device @dev.
 	 */
 	dlm_lockspace_t *ls;
+
+	/* Temporary locks still awaiting the final unlock callback. */
+	struct llist_head retired;
 
 	/* Time of the latest lockspace creation attempt. */
 	unsigned long latest_lscr_attempt;
