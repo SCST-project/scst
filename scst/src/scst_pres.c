@@ -892,6 +892,16 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 	}
 
 out_dump:
+	/*
+	 * Only a clear leaves a signed header without registrations. Its
+	 * flags may still describe the old reservation if the write failed
+	 * after truncation. Normal saves sign both copies last.
+	 */
+	if (list_empty(&dev->dev_registrants_list)) {
+		if (dev->pr_is_set)
+			scst_pr_clear_reservation(dev);
+		dev->pr_aptpl = 0;
+	}
 	scst_pr_dump_prs(dev, false);
 
 out:
@@ -907,6 +917,57 @@ static void scst_pr_remove_file(const char *name)
 		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
 }
 
+/* A failed unlink must not leave a restorable reservation behind. */
+static void scst_pr_clear_file(const char *name)
+{
+	struct {
+		u64 sign;
+		u64 version;
+		u8 aptpl, is_set, type, scope;
+	} __packed empty = {
+		.sign = SCST_PR_FILE_SIGN,
+		.version = SCST_PR_FILE_VERSION,
+		.type = (u8)TYPE_UNSPECIFIED,
+		.scope = SCOPE_LU,
+	};
+	struct file *file;
+	loff_t pos = 0;
+	int res, rc;
+
+	res = scst_remove_file(name);
+	if (!res || res == -ENOENT)
+		return;
+
+	/* Only overwrite a surviving regular file. Never create a new copy. */
+	file = scst_filp_open(name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+	if (IS_ERR(file)) {
+		res = PTR_ERR(file);
+		if (res == -ENOENT)
+			return;
+		goto error;
+	}
+	res = -EINVAL;
+	if (!S_ISREG(file_inode(file)->i_mode))
+		goto close;
+
+	/* Keep the signature and version even if rewriting the flags fails. */
+	res = vfs_truncate(&file->f_path, sizeof(empty));
+	if (res)
+		goto close;
+	res = kernel_write(file, &empty, sizeof(empty), &pos);
+	rc = vfs_fsync(file, 0);
+	if (res == sizeof(empty))
+		res = rc;
+	else if (res >= 0)
+		res = -EIO;
+close:
+	filp_close(file, NULL);
+	if (!res)
+		return;
+error:
+	PRINT_CRIT_ERROR("Unable to clear PR file '%s' - error %d", name, res);
+}
+
 static void scst_pr_remove_device_files(struct scst_device *dev)
 {
 	TRACE_ENTRY();
@@ -914,9 +975,9 @@ static void scst_pr_remove_device_files(struct scst_device *dev)
 	scst_assert_pr_mutex_held(dev);
 
 	if (dev->pr_file_name)
-		scst_pr_remove_file(dev->pr_file_name);
+		scst_pr_clear_file(dev->pr_file_name);
 	if (dev->pr_file_name1)
-		scst_pr_remove_file(dev->pr_file_name1);
+		scst_pr_clear_file(dev->pr_file_name1);
 
 	TRACE_EXIT();
 }
