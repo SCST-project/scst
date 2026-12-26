@@ -573,6 +573,25 @@ SCST dev handlers can have the following common entries:
  - dump_prs - allows to dump persistent reservations information in the
    kernel log.
 
+ - force_pr_aptpl - set to 1 to treat the APTPL (Activate Persist
+   Through Power Loss) bit as set on successful REGISTER, REGISTER AND
+   IGNORE EXISTING KEY and REGISTER AND MOVE commands for this device.
+   The default (0) honors the initiator's bit. REPORT CAPABILITIES
+   reports the effective setting in PTPL_A.
+
+   Changing this attribute alone leaves the current state and PR files
+   untouched. Set it before initiators register. CLEAR and removal of
+   the last registration remove the PR files. If either file cannot be
+   removed, SCST writes an empty header in place and retries once on
+   error. This header takes precedence over any older records left in
+   the file. A critical log message reports any copy that could not
+   be cleared. While the policy is enabled, pr_state remains readable
+   but SCST refuses text imports because they do not update the files.
+
+   For active/passive failover, configure the same policy and shared
+   pr_file_name on both nodes. Fence the old owner before the new owner
+   loads the files. The policy does not coordinate access between nodes.
+
  - pr_state - allows to save and restore the complete Persistent
    Reservation state (registrants, active reservation, generation
    counter).  On read, serialises the state to a text format.  On write,
