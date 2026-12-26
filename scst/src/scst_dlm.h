@@ -38,6 +38,9 @@
 #define PR_REG_LOCK		"pr_reg_%02d"
 #define PR_REG_UA_LOCK		"pr_reg_%02d_ua_%02d"
 
+/* Version 2 identifies successive SPC-2 reservations by the same node. */
+#define SCST_PR_LVB_VERSION	2
+
 /*
  * Data members needed for managing PR data via the DLM.
  *
@@ -102,6 +105,7 @@ struct scst_pr_dlm_data {
 	struct work_struct copy_to_dlm_work;
 	struct work_struct lvb_upd_work;
 	struct delayed_work reread_lvb_work;
+	struct delayed_work release_work;
 	struct delayed_work rearm_work;
 
 	/* Protected by ls_mutex. Each handshake keeps either PRE or POST armed. */
@@ -125,6 +129,11 @@ struct scst_pr_dlm_data {
 
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
+	u32 res_generation;
+	/* Protected by dev_lock, including across res_lock and res_unlock. */
+	bool res_locked;
+	u32 release_nodeid;
+	u32 release_generation;
 };
 
 /**
@@ -138,6 +147,8 @@ struct scst_pr_dlm_data {
  * @pr_aptpl:	    persistent reservation APTPL
  * @reserved_by_nodeid: Corosync node ID of the node holding an SPC-2
  *                  reservation. Zero if no SPC-2 reservation is held.
+ * @res_generation: Incremented on each new SPC-2 reservation, even when
+ *                  the same node acquires it again.
  */
 struct pr_lvb {
 	__be32	nr_registrants;
@@ -149,6 +160,7 @@ struct pr_lvb {
 	u8	pr_aptpl;
 	u8      reserved[3];
 	__be32  reserved_by_nodeid;
+	__be32	res_generation;
 };
 
 /**
