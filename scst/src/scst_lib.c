@@ -6348,6 +6348,8 @@ static void scst_complete_request_sense(struct scst_cmd *req_cmd)
  */
 struct file *scst_filp_open(const char *filename, int flags, umode_t mode)
 {
+	SCST_KUNIT_REDIRECT(scst_filp_open, filename, flags, mode);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
 	 * See also commit 67c54d1d730a ("fs: add scoped_with_init_fs()") # v7.3.
@@ -6364,6 +6366,8 @@ EXPORT_SYMBOL(scst_filp_open);
 
 int scst_kern_path(const char *name, unsigned int flags, struct path *path)
 {
+	SCST_KUNIT_REDIRECT(scst_kern_path, name, flags, path);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
 	 * See also commit 67c54d1d730a ("fs: add scoped_with_init_fs()") # v7.3.
@@ -6513,6 +6517,8 @@ loff_t scst_file_or_bdev_size(const char *path)
 	enum { INVALID_FILE_MODE = 0 };
 	umode_t mode = INVALID_FILE_MODE;
 	loff_t res;
+
+	SCST_KUNIT_REDIRECT(scst_file_or_bdev_size, path);
 
 	res = scst_file_size(path, &mode);
 	if (S_ISREG(mode))
@@ -15747,9 +15753,12 @@ out_unlock:
 
 /* Abstract vfs_unlink() for different kernel versions (as possible) */
 
-static int scst_unlink_and_put(struct path *path)
+SCST_KUNIT_VISIBLE
+int scst_unlink_and_put(struct path *path)
 {
 	int res;
+
+	SCST_KUNIT_REDIRECT(scst_unlink_and_put, path);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
 	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);

@@ -12,6 +12,7 @@ scst-kunit-scst := \
 	kunit/lib/suites/scst_kunit_capacity.o \
 	kunit/lib/suites/scst_kunit_lib.o \
 	kunit/lib/suites/scst_kunit_percpu_ref.o \
+	kunit/lib/suites/scst_kunit_pr_file.o \
 	kunit/lib/suites/scst_kunit_sgv.o \
 	kunit/lib/suites/scst_kunit_write_same.o \
 	kunit/lifecycle/suites/scst_kunit_lifecycle.o \
@@ -43,6 +44,7 @@ scst-kunit-scst_vdisk := \
 	kunit/vdisk/suites/scst_vdisk_capacity_test.o \
 	kunit/vdisk/suites/scst_vdisk_flush_test.o \
 	kunit/vdisk/suites/scst_vdisk_io_test.o \
+	kunit/vdisk/suites/scst_vdisk_mode_pages_test.o \
 	kunit/vdisk/suites/scst_vdisk_protocol_test.o \
 	kunit/vdisk/suites/scst_vdisk_sync_test.o \
 	kunit/vdisk/suites/scst_vdisk_sysfs_test.o

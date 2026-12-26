@@ -197,6 +197,7 @@
         "linux/sched.h",
         "linux/sched/signal.h",
         "linux/sched/task_stack.h",
+        "linux/shmem_fs.h",
         "linux/shrinker.h",
         "linux/slab.h",
         "linux/socket.h",
