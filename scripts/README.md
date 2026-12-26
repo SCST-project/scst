@@ -81,7 +81,7 @@ OSA-K and `make shellcheck` run separately.
 Use the current `main` branch of [OSA-K](https://github.com/lnocturno/osa-k).
 Install [the dependencies for your analyzers](https://github.com/lnocturno/osa-k/blob/main/doc/INSTALLATION.md),
 including Git and Python 3.14+ with `compression.zstd`. From the SCST root,
-run the bundled Checkpatch on the full source scope as CI does.
+run the bundled Checkpatch on the full source scope.
 
 ```sh
 git clone --depth 1 --branch main https://github.com/lnocturno/osa-k.git ../osa-k
@@ -201,8 +201,13 @@ check out its SCST revision and the OSA-K revision in the artifact's
 dictionaries. Run the workflow's build and run commands from the parent
 of both checkouts with the same analyzer name and a fresh evidence directory.
 
-Each native check requires positive coverage and saves an audited run.
-The runner verifies the whole selection, both Git commits, clean worktrees
+For Checkpatch, export `GITHUB_EVENT_NAME` to match the job. For a PR,
+check out the merge commit with both parents. Export its SHA as
+`GITHUB_SHA` and the base SHA from the PR event as `PR_BASE_SHA`.
+
+Each native check saves an audited run and requires positive coverage
+unless OSA-K verifies an empty Checkpatch diff for a PR.
+The runner verifies the selection, both Git commits, clean worktrees
 and the observed exit status before returning it. For Cppcheck, CSA and clang-tidy,
 `osa-k run` exports the database once within the job. The runner verifies
 `KUNIT_TEST=y` and `KUNIT_LABEL=ALL` in the resulting report.

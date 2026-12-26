@@ -59,8 +59,10 @@ locally, use the SCST commit from the job and the OSA-K commit from the
 `checkpatch-evidence` artifact. Sparse and Smatch still refresh `master`
 from `bvanassche/sparse` and `error27/smatch` on GitHub on each run.
 
-Each analyzer must complete its full selection, cover the required groups
-and pass report verification. Check `verdict.txt` and `console.log` in the
+On every PR, Checkpatch analyzes the diff from the first parent to the
+GitHub merge commit. It runs a full scan on pushes and manual runs.
+The other six analyzers always run full scans. All reports must pass
+verification. Check `verdict.txt` and `console.log` in the
 job artifact for findings or incomplete analysis. See the
 [analyzer guide](../scripts/README.md#analyzer-ci) for local reproduction.
 
