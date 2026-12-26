@@ -1429,14 +1429,15 @@ unlock_pr:
 
 	scst_dlm_update_nodeids(pr_dlm);
 
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	/*
+	 * Dropping the post-join lock lets the joining node release PR_LOCK.
+	 * Serialize our notification with the next command via the reread
+	 * worker instead of waiting for peer locks under ls_mutex alone.
+	 */
+	queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
-
-	PRINT_INFO("Finished notifying other nodes about the new PR state");
 }
 
 /*
