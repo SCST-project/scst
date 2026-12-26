@@ -756,9 +756,8 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	pos = 0;
 	rc = kernel_read(file, buf, file_size, &pos);
 	if (rc != file_size) {
-		PRINT_ERROR("Unable to read file '%s' - error %d",
-			    file_name, rc);
-		res = rc;
+		res = rc < 0 ? rc : -EIO;
+		PRINT_ERROR("Unable to read file '%s' - error %d", file_name, res);
 		goto out_close;
 	}
 
@@ -942,7 +941,11 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
+	res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
+	if (res) {
+		PRINT_ERROR("Unable to back up PR file '%s' - error %d", dev->pr_file_name, res);
+		goto out;
+	}
 
 	file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file)) {
@@ -1061,6 +1064,7 @@ out:
 	return;
 
 write_error:
+	res = res < 0 ? res : -EIO;
 	PRINT_ERROR("Error writing to '%s' - error %d", dev->pr_file_name, res);
 
 write_error_close:

@@ -15772,11 +15772,21 @@ void scst_vfs_unlink_and_put(struct path *path)
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
-int scst_copy_file(const char *src, const char *dest)
+static int scst_write_backup(struct file *file, const void *buf, size_t len)
+{
+	loff_t pos = 0;
+	ssize_t res = kernel_write(file, buf, len, &pos);
+
+	if (res != len)
+		return res < 0 ? res : -EIO;
+	return vfs_fsync(file, 0);
+}
+
+int scst_backup_file(const char *src, const char *dest)
 {
 	int res = 0;
 	loff_t file_size, pos;
-	u8 *buf = NULL;
+	u8 *buf = NULL, first;
 	struct file *file_src = NULL, *file_dest = NULL;
 
 	TRACE_ENTRY();
@@ -15790,6 +15800,9 @@ int scst_copy_file(const char *src, const char *dest)
 	TRACE_DBG("Copying '%s' into '%s'", src, dest);
 
 	file_size = scst_file_or_bdev_size(src);
+	/* A first save or an interrupted truncate has no data to back up. */
+	if (file_size == -ENOENT || file_size == 0)
+		goto out;
 	if (file_size < 0) {
 		res = file_size;
 		goto out;
@@ -15799,7 +15812,22 @@ int scst_copy_file(const char *src, const char *dest)
 	if (IS_ERR(file_src)) {
 		res = PTR_ERR(file_src);
 		TRACE_DBG("Unable to open file '%s' - error %d", src, res);
-		goto out_free;
+		goto out;
+	}
+
+	buf = vmalloc(file_size);
+	if (!buf) {
+		res = -ENOMEM;
+		PRINT_ERROR("%s", "Unable to allocate temporary buffer");
+		goto out_close;
+	}
+
+	pos = 0;
+	res = kernel_read(file_src, buf, file_size, &pos);
+	if (res != file_size) {
+		res = res < 0 ? res : -EIO;
+		PRINT_ERROR("Unable to read file '%s' - error %d", src, res);
+		goto out_close;
 	}
 
 	file_dest = scst_filp_open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -15810,40 +15838,23 @@ int scst_copy_file(const char *src, const char *dest)
 		goto out_close;
 	}
 
-	buf = vmalloc(file_size);
-	if (!buf) {
-		res = -ENOMEM;
-		PRINT_ERROR("%s", "Unable to allocate temporary buffer");
-		goto out_skip;
-	}
+	/*
+	 * Both PR and mode page signatures start with a nonzero byte. Keep
+	 * the copy unsigned until all records are on disk. A short write
+	 * could otherwise leave a signed PR header without registrations.
+	 */
+	first = buf[0];
+	buf[0] = 0;
+	res = scst_write_backup(file_dest, buf, file_size);
+	if (!res)
+		res = scst_write_backup(file_dest, &first, sizeof(first));
+	if (res)
+		PRINT_ERROR("Unable to save backup file '%s' - error %d", dest, res);
 
-	pos = 0;
-	res = kernel_read(file_src, buf, file_size, &pos);
-	if (res != file_size) {
-		PRINT_ERROR("Unable to read file '%s' - error %d", src, res);
-		goto out_skip;
-	}
-
-	pos = 0;
-	res = kernel_write(file_dest, buf, file_size, &pos);
-	if (res != file_size) {
-		PRINT_ERROR("Unable to write to '%s' - error %d", dest, res);
-		goto out_skip;
-	}
-
-	res = vfs_fsync(file_dest, 0);
-	if (res != 0) {
-		PRINT_ERROR("fsync() of the backup PR file failed: %d", res);
-		goto out_skip;
-	}
-
-out_skip:
 	filp_close(file_dest, NULL);
 
 out_close:
 	filp_close(file_src, NULL);
-
-out_free:
 	vfree(buf);
 
 out:
@@ -15880,8 +15891,8 @@ int scst_write_file_transactional(const char *name, const char *name1,
 
 	TRACE_ENTRY();
 
-	res = scst_copy_file(name, name1);
-	if (res != 0 && (res != -ENOENT))
+	res = scst_backup_file(name, name1);
+	if (res != 0)
 		goto out;
 
 	file = scst_filp_open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
