@@ -90,27 +90,106 @@ static inline void compile_time_size_checks(void)
 
 static void scst_dlm_ast(void *astarg)
 {
-	struct scst_lksb *scst_lksb = astarg;
+	struct scst_lksb *lksb = astarg;
 
-	complete(&scst_lksb->completion);
+	/* A delayed grant must never satisfy the wait for destruction. */
+	if (lksb->lksb.sb_status == -DLM_EUNLOCK)
+		complete(&lksb->drained);
+	else
+		complete(&lksb->completion);
+}
+
+static int scst_dlm_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, int flags)
+{
+	return dlm_unlock(ls, lksb->lksb.sb_lkid, flags, &lksb->lksb, lksb);
 }
 
 /*
- * scst_dlm_cancel - Synchronously cancel a pending dlm_lock() operation
+ * Wait for the destroying CAST before freeing the lock status block.
+ * DLM delivers callbacks in order for a lock. A grant or downgrade may
+ * still be queued and update sb_status just before the unlock AST runs.
  */
-static int scst_dlm_cancel(dlm_lockspace_t *ls, struct scst_lksb *lksb,
-			   int flags, const char *name)
+static void scst_dlm_force_unlock_and_drain(dlm_lockspace_t *ls,
+					    struct scst_lksb *lksb,
+					    const char *name)
 {
+	unsigned long start = jiffies;
+	u32 lkid = lksb->lksb.sb_lkid;
+	int flags = DLM_LKF_FORCEUNLOCK;
+
+	init_completion(&lksb->drained);
+	for (;;) {
+		int res = scst_dlm_unlock(ls, lksb, flags);
+
+		if (!res)
+			break;
+		PRINT_ERROR("dlm_unlock(flags=%x, lkid=%08x, name=%s) submission failed: %d",
+			    flags, lkid, name ? : "?", res);
+		/*
+		 * A failed send can leave FORCEUNLOCK set on the lock.
+		 * DLM rejects a second FORCEUNLOCK. Retry a normal unlock
+		 * until the lock has no outstanding operation.
+		 */
+		flags = 0;
+		schedule_timeout_uninterruptible(HZ);
+	}
+
+	while (!wait_for_completion_timeout(&lksb->drained, 60 * HZ))
+		PRINT_WARNING("draining unlock (lkid=%08x name=%s, %ums)",
+			      lkid, name ? : "?",
+			      jiffies_to_msecs(jiffies - start));
+}
+
+/*
+ * A queued grant AST can be lost on allocation failure, leaving a granted
+ * lock for which CANCEL is a no-op. DLM accepts a conversion only on an
+ * idle granted lock. Drop it to NL without publishing an unread LVB, then
+ * drain the unlock even if the original grant was merely delayed.
+ */
+static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb,
+			       void (*bast)(void *, int))
+{
+	return dlm_lock(ls, DLM_LOCK_NL, &lksb->lksb, DLM_LKF_CONVERT, NULL, 0, 0,
+			scst_dlm_ast, lksb, bast);
+}
+
+/*
+ * A grant can win the race with cancellation. Only a new request can
+ * be abandoned. A conversion must preserve the caller's existing lock
+ * and report the actual mode change.
+ */
+static int scst_dlm_wait_for_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb, int flags,
+				   void (*bast)(void *, int), unsigned long timeout)
+{
+	int cancel = DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK);
 	int res;
 
-	res = dlm_unlock(ls, lksb->lksb.sb_lkid,
-			 DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK),
-			      &lksb->lksb, lksb);
-	if (res < 0)
-		goto out;
-	res = wait_for_completion_timeout(&lksb->completion, 10 * HZ);
+	if (!wait_for_completion_timeout(&lksb->completion, timeout)) {
+		res = scst_dlm_unlock(ls, lksb, cancel);
+		timeout = min_t(unsigned long, timeout, 10 * HZ);
+		while (!wait_for_completion_timeout(&lksb->completion, timeout)) {
+			PRINT_WARNING("Waiting for DLM lock %08x after cancellation (res=%d)",
+				      lksb->lksb.sb_lkid, res);
+			/*
+			 * A failed send leaves CANCEL set. DLM rejects a retry
+			 * and a queued request cannot convert to NL. Force the
+			 * new request off the queue even if it never got a grant.
+			 */
+			if (!(flags & DLM_LKF_CONVERT) &&
+			    (res == -ENOBUFS || !scst_dlm_drop_grant(ls, lksb, bast))) {
+				scst_dlm_force_unlock_and_drain(ls, lksb, NULL);
+				lksb->lksb.sb_lkid = 0;
+				return -ETIMEDOUT;
+			}
+			if (res < 0 && res != -ENOBUFS)
+				res = scst_dlm_unlock(ls, lksb, cancel);
+		}
+	}
 
-out:
+	res = lksb->lksb.sb_status;
+	/* A failed new request leaves no lock. A conversion keeps the old mode. */
+	if (res < 0 && !(flags & DLM_LKF_CONVERT))
+		lksb->lksb.sb_lkid = 0;
 	return res;
 }
 
@@ -134,77 +213,13 @@ int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, in
 	res = dlm_lock(ls, mode, &lksb->lksb, flags,
 		       (void *)name, name ? strlen(name) : 0, 0,
 			    scst_dlm_ast, lksb, bast);
-	if (res < 0)
-		goto out;
-	res = wait_for_completion_timeout(&lksb->completion, 60 * HZ);
-	if (res > 0)
-		res = lksb->lksb.sb_status;
-	else if (res == 0)
-		res = -ETIMEDOUT;
 	if (res < 0) {
-		int res2 = scst_dlm_cancel(ls, lksb, flags, name);
-
-		WARN(res2 < 0, "canceling lock %s / %08x failed: %d\n",
-		     name ? : "?", lksb->lksb.sb_lkid, res2);
+		/* DLM can assign an ID before rejecting a new request. */
+		if (!(flags & DLM_LKF_CONVERT))
+			lksb->lksb.sb_lkid = 0;
+		return res;
 	}
-
-out:
-	return res;
-}
-
-/*
- * scst_dlm_force_unlock_and_drain - Destroy the lkb backing @lksb and wait
- * until the destroying CAST has been observed.
- *
- * After this returns, DLM no longer holds a reference to @lksb: no further
- * AST can fire for it, so the containing storage may be freed.
- *
- * DLM_LKF_FORCEUNLOCK guarantees that a destroying CAST with sb_status
- * -DLM_EUNLOCK will arrive even if an earlier operation is still in flight
- * or a peer is departing (recovery synthesizes the reply in that case via
- * dlm_recover_waiters_pre()). Other (non-destroying) CASTs that may have
- * been pending — e.g. a stale reply for a canceled convert — are logged
- * and the wait continues.
- *
- * The 60s watchdog logs progress but never returns early. The only
- * "hang forever" case is a permanently broken lockspace; md-cluster and
- * gfs2 accept the same constraint.
- */
-static void scst_dlm_force_unlock_and_drain(dlm_lockspace_t *ls,
-					    struct scst_lksb *lksb,
-					    const char *name)
-{
-	unsigned long start = jiffies;
-	u32 lkid = lksb->lksb.sb_lkid;
-	int res;
-
-	init_completion(&lksb->completion);
-	res = dlm_unlock(ls, lkid, DLM_LKF_FORCEUNLOCK, &lksb->lksb, lksb);
-	if (res < 0) {
-		PRINT_ERROR("dlm_unlock(FORCEUNLOCK, lkid=%08x, name=%s) submission failed: %d",
-			    lkid, name ? : "?", res);
-		return;
-	}
-
-	while (true) {
-		long wait = wait_for_completion_timeout(&lksb->completion, 60 * HZ);
-
-		if (wait > 0) {
-			int status = lksb->lksb.sb_status;
-
-			if (status == -DLM_EUNLOCK)
-				return;
-
-			PRINT_WARNING("stale CAST (lkid=%08x name=%s status=%d %ums)",
-				      lkid, name ? : "?", status,
-				      jiffies_to_msecs(jiffies - start));
-			continue;
-		}
-
-		PRINT_WARNING("draining FORCEUNLOCK (lkid=%08x name=%s, %ums)",
-			      lkid, name ? : "?",
-			      jiffies_to_msecs(jiffies - start));
-	}
+	return scst_dlm_wait_for_grant(ls, lksb, flags, bast, 60 * HZ);
 }
 
 /* Number of persistent reservation registrants. */
@@ -1040,6 +1055,14 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 		 pr_dlm->cl_dev_id);
 
 	flags = DLM_LSFL_NEWEXCL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+	/*
+	 * Commit f328a26eeb53 ("dlm: introduce DLM_LSFL_SOFTIRQ_SAFE").
+	 * Our callbacks only signal completions or queue work. Avoid
+	 * allocating a callback for every grant and unlock outside recovery.
+	 */
+	flags |= DLM_LSFL_SOFTIRQ;
+#endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
 	/*
 	 * See also commit 12cda13cfd53 ("fs: dlm: remove DLM_LSFL_FS from uapi")
@@ -1651,9 +1674,13 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		return;
 	ls = pr_dlm->ls;
 	if (ls) {
-		memset(&pr_lksb, 0, sizeof(pr_lksb));
-
-		scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK, NULL);
+		/* Even a drained timeout leaves us without exclusion. */
+		for (;;) {
+			memset(&pr_lksb, 0, sizeof(pr_lksb));
+			if (!scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK, NULL))
+				break;
+			schedule_timeout_uninterruptible(HZ);
+		}
 		mutex_lock(&pr_dlm->ls_mutex);
 		scst_dlm_remove_locks(pr_dlm, ls);
 		pr_dlm->ls = NULL;
