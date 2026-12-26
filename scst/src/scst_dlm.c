@@ -226,7 +226,7 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	reg->lksb.lksb.sb_lvbptr = (void *)reg->lvb;
 	reg->lksb.lksb.sb_lkid = 0;
 	reg->dlm_idx = -1;
-	reg->registered_by_nodeid = -1;
+	reg->registered_by_nodeid = U32_MAX;
 	INIT_LIST_HEAD(&reg->pending_rem_ua_list);
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
@@ -427,9 +427,12 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			continue;
 		}
 
-		/* Does the registrant have UAs that need to be delivered here? */
-		if (unlikely(reg->registered_by_nodeid == pr_dlm->local_nodeid &&
-			     reg->next_rem_ua_idx)) {
+		/*
+		 * An ALL_TG_PT registration can still name its creator if
+		 * the session logged in after the last write. Only the node
+		 * with the nexus can deliver and acknowledge its UAs.
+		 */
+		if (unlikely(reg->tgt_dev && reg->next_rem_ua_idx)) {
 			int j;
 
 			for (j = 0; j < reg->next_rem_ua_idx; j++) {
@@ -437,13 +440,13 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 
 				ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, j);
 				if (ua) {
-					if (reg->tgt_dev)
-						scst_pr_send_ua_reg(dev, reg, ua->key,
-								    ua->asc, ua->ascq);
+					scst_pr_send_ua_reg(dev, reg, ua->key, ua->asc, ua->ascq);
 					scst_dlm_free_rem_ua(ua);
 				}
 			}
 			/* Reset the incoming queue and tell other nodes to re-read */
+			reg->registered_by_nodeid = pr_dlm->local_nodeid;
+			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
 			reg->next_rem_ua_idx = 0;
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
@@ -556,7 +559,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 					       &reg->lksb, 0, reg_name, NULL)
 			    >= 0) {
 				reg->dlm_idx = i;
-				reg->registered_by_nodeid = pr_dlm->local_nodeid;
 				reg->next_rem_ua_idx = 0;
 			}
 		}
@@ -576,6 +578,13 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
 			reg_lvb->version = 1;
 			reg_lvb->is_holder = dev->pr_holder == reg;
+			/*
+			 * ALL_TG_PT can create a registration on another node.
+			 * An attached nexus identifies the local recipient. Keep
+			 * the known remote recipient across slot changes.
+			 */
+			if (reg->tgt_dev || reg->registered_by_nodeid == U32_MAX)
+				reg->registered_by_nodeid = pr_dlm->local_nodeid;
 			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 			tid_size = scst_tid_size(reg->transport_id);

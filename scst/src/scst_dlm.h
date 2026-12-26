@@ -140,8 +140,8 @@ struct pr_lvb {
  * @version:	version of this structure
  * @is_holder:	whether or not holding the reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
- * @registered_by_nodeid: Corosync node ID of the node holding that
- *		made the registration.
+ * @registered_by_nodeid: Corosync node ID of the UA recipient, initially
+ *		the node that created the registration.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
  * @pad:	Ensure this struct is a multiple of 8 bytes
  */
