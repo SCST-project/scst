@@ -62,7 +62,6 @@ struct scst_dlm_rem_ua {
 static void scst_pr_dlm_cleanup(struct scst_device *dev);
 static void scst_dlm_pre_bast(void *bastarg, int mode);
 static void scst_dlm_post_bast(void *bastarg, int mode);
-static void scst_dlm_post_ast(void *astarg);
 static struct scst_dlm_rem_ua *scst_dlm_alloc_rem_ua(void);
 static void scst_dlm_free_rem_ua(struct scst_dlm_rem_ua *ua);
 static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua);
@@ -90,121 +89,293 @@ static inline void compile_time_size_checks(void)
 
 static void scst_dlm_ast(void *astarg)
 {
-	struct scst_lksb *scst_lksb = astarg;
+	struct scst_dlm_request *req = astarg;
 
-	complete(&scst_lksb->completion);
+	/* A delayed grant must never satisfy the wait for destruction. */
+	if (req->lksb.sb_status == -DLM_EUNLOCK)
+		complete(&req->drained);
+	else
+		complete(&req->completion);
+}
+
+static int scst_dlm_unlock(dlm_lockspace_t *ls, struct scst_dlm_request *req, int flags)
+{
+	return dlm_unlock(ls, req->lksb.sb_lkid, flags, &req->lksb, req);
 }
 
 /*
- * scst_dlm_cancel - Synchronously cancel a pending dlm_lock() operation
+ * Wait for the destroying CAST before freeing the lock status block.
+ * DLM delivers callbacks in order for a lock. A grant or downgrade may
+ * still be queued and update sb_status just before the unlock AST runs.
  */
-static int scst_dlm_cancel(dlm_lockspace_t *ls, struct scst_lksb *lksb,
-			   int flags, const char *name)
+static void scst_dlm_force_unlock_and_drain(dlm_lockspace_t *ls,
+					    struct scst_dlm_request *req,
+					    const char *name)
+{
+	unsigned long start = jiffies;
+	u32 lkid = req->lksb.sb_lkid;
+	int flags = DLM_LKF_FORCEUNLOCK;
+
+	init_completion(&req->drained);
+	for (;;) {
+		int res = scst_dlm_unlock(ls, req, flags);
+
+		if (!res)
+			break;
+		PRINT_ERROR("dlm_unlock(flags=%x, lkid=%08x, name=%s) submission failed: %d",
+			    flags, lkid, name ? : "?", res);
+		/*
+		 * A failed send can leave FORCEUNLOCK set on the lock.
+		 * Repeating it trips a DLM warning. A normal unlock can
+		 * be retried until the lock has no outstanding operation.
+		 */
+		flags = 0;
+		schedule_timeout_uninterruptible(HZ);
+	}
+
+	while (!wait_for_completion_timeout(&req->drained, 60 * HZ))
+		PRINT_WARNING("draining unlock (lkid=%08x name=%s, %ums)",
+			      lkid, name ? : "?",
+			      jiffies_to_msecs(jiffies - start));
+}
+
+/*
+ * DLM accepts a conversion only on an idle grant. Complete a pending
+ * publication on the way to NL, but never write an unread PW grant.
+ * Keep the original callback until the destroying AST has run.
+ */
+static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_dlm_request *req,
+			int flags, void (*bast)(void *, int))
+{
+	return dlm_lock(ls, DLM_LOCK_NL, &req->lksb, DLM_LKF_CONVERT | flags, NULL, 0, 0,
+			scst_dlm_ast, req, bast);
+}
+
+/*
+ * A grant can win the race with cancellation. Return -EINPROGRESS when
+ * the caller must retire a new request or replace a conversion that
+ * has been dropped to NL.
+ */
+static int scst_dlm_wait_for_grant(dlm_lockspace_t *ls, int mode, struct scst_dlm_request *req,
+			    int flags, void (*bast)(void *, int), unsigned long timeout)
+{
+	int cancel = DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK);
+	bool convert = flags & DLM_LKF_CONVERT;
+	int publish = mode == DLM_LOCK_CR ? flags & DLM_LKF_VALBLK : 0;
+	int res;
+
+	if (!wait_for_completion_timeout(&req->completion, timeout)) {
+		res = scst_dlm_unlock(ls, req, cancel);
+		timeout = min_t(unsigned long, timeout, 10 * HZ);
+		while (!wait_for_completion_timeout(&req->completion, timeout)) {
+			int probe;
+
+			PRINT_WARNING("Waiting for DLM lock %08x after cancellation (res=%d)",
+				      req->lksb.sb_lkid, res);
+			/* Removal will drain this lock even if the downgrade failed. */
+			if (convert && mode == DLM_LOCK_NL && !bast)
+				return -ETIMEDOUT;
+			/*
+			 * A failed send leaves CANCEL set, so a second CANCEL
+			 * cannot remove a new request from the master's queue.
+			 * FORCEUNLOCK works on a waiting request as well.
+			 */
+			if (!convert && res == -ENOBUFS)
+				goto abandon;
+			probe = scst_dlm_drop_grant(ls, req, publish, bast);
+			if (!convert && probe == -ENOENT) {
+				req->lksb.sb_lkid = 0;
+				return -EINPROGRESS;
+			}
+			/*
+			 * DLM may accept CANCEL before the request reply and
+			 * then fail to send it. The PR_LOCK holder can need
+			 * this same task management thread to run an abort.
+			 * Only PR_LOCK is a new EX without an LVB or BAST.
+			 */
+			if (probe == -EBUSY && mode == DLM_LOCK_EX && !flags && !bast) {
+				if (try_wait_for_completion(&req->completion))
+					break;
+				return -EINPROGRESS;
+			}
+			if (!probe) {
+				if (convert)
+					return -EINPROGRESS;
+				goto abandon;
+			}
+		}
+	}
+
+	res = req->lksb.sb_status;
+	/* A failed new request leaves no lock. A conversion keeps the old mode. */
+	if (res < 0 && !(flags & DLM_LKF_CONVERT))
+		req->lksb.sb_lkid = 0;
+	return res;
+
+abandon:
+	scst_dlm_force_unlock_and_drain(ls, req, NULL);
+	req->lksb.sb_lkid = 0;
+	return -ETIMEDOUT;
+}
+
+static int scst_dlm_lock_once(dlm_lockspace_t *ls, int mode, struct scst_dlm_request *req,
+		       int flags, const char *name, void (*bast)(void *, int))
 {
 	int res;
 
-	res = dlm_unlock(ls, lksb->lksb.sb_lkid,
-			 DLM_LKF_CANCEL | (flags & DLM_LKF_VALBLK),
-			      &lksb->lksb, lksb);
+	init_completion(&req->completion);
+	res = dlm_lock(ls, mode, &req->lksb, flags, (void *)name, name ? strlen(name) : 0, 0,
+		       scst_dlm_ast, req, bast);
 	if (res < 0)
-		goto out;
-	res = wait_for_completion_timeout(&lksb->completion, 10 * HZ);
+		return res;
+	return scst_dlm_wait_for_grant(ls, mode, req, flags, bast, 60 * HZ);
+}
 
-out:
+/*
+ * A cancellation callback can still be queued after the lock ID is
+ * gone. Keep these requests until lockspace shutdown drains the ASTs.
+ * Neither the waiter nor the AST needs to take ls_mutex.
+ */
+static LIST_HEAD(scst_dlm_retired);
+static DEFINE_MUTEX(scst_dlm_retired_mutex);
+
+/*
+ * A busy probe cannot distinguish a queued waiter from an in-flight
+ * cancellation. Never force an unlock that could race the latter.
+ * Drop a late PR_LOCK grant even if its callback was lost. The request
+ * owns all callback storage and remains on the retired list until teardown.
+ */
+static void scst_dlm_reap_waiter(struct scst_dlm_request *req, unsigned long timeout)
+{
+	for (;;) {
+		int res;
+
+		if (wait_for_completion_timeout(&req->completion, timeout)) {
+			if (req->lksb.sb_status < 0)
+				return;
+			break;
+		}
+		res = scst_dlm_drop_grant(req->ls, req, 0, NULL);
+		if (res == -ENOENT)
+			return;
+		if (!res)
+			break;
+	}
+	scst_dlm_force_unlock_and_drain(req->ls, req, PR_LOCK);
+}
+
+static void scst_dlm_reap_work(struct work_struct *work)
+{
+	struct scst_dlm_request *req = container_of(work, struct scst_dlm_request, reap_work);
+
+	scst_dlm_reap_waiter(req, HZ);
+}
+
+static void scst_dlm_queue_reap(struct scst_dlm_request *req)
+{
+	queue_work(system_unbound_wq, &req->reap_work);
+}
+
+static void scst_dlm_collect_retired(const dlm_lockspace_t *ls, struct list_head *retired)
+{
+	struct scst_dlm_request *req, *tmp;
+
+	mutex_lock(&scst_dlm_retired_mutex);
+	list_for_each_entry_safe(req, tmp, &scst_dlm_retired, entry)
+		if (req->ls == ls)
+			list_move(&req->entry, retired);
+	mutex_unlock(&scst_dlm_retired_mutex);
+
+	/* All producers have stopped. Finish using ls before releasing it. */
+	list_for_each_entry(req, retired, entry)
+		flush_work(&req->reap_work);
+}
+
+static int scst_dlm_acquire(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
+			    int flags, const char *name, void (*bast)(void *, int))
+{
+	struct scst_dlm_request *req;
+	int res;
+
+	if (flags & DLM_LKF_CONVERT) {
+		req = lock->request;
+	} else {
+		lock->lksb.sb_lkid = 0;
+		req = kzalloc_obj(*req);
+		if (!req)
+			return -ENOMEM;
+		if (bast)
+			req->notify = lock;
+	}
+	req->lksb.sb_lvbptr = lock->lksb.sb_lvbptr;
+	res = scst_dlm_lock_once(ls, mode, req, flags, name, bast);
+	if (res < 0) {
+		if (flags & DLM_LKF_CONVERT)
+			return res;
+		if (res == -EINPROGRESS) {
+			req->ls = ls;
+			req->lksb.sb_lvbptr = NULL;
+			INIT_WORK(&req->reap_work, scst_dlm_reap_work);
+			mutex_lock(&scst_dlm_retired_mutex);
+			list_add(&req->entry, &scst_dlm_retired);
+			if (req->lksb.sb_lkid)
+				scst_dlm_queue_reap(req);
+			mutex_unlock(&scst_dlm_retired_mutex);
+			return -ETIMEDOUT;
+		}
+		kfree(req);
+		return res;
+	}
+	lock->request = req;
+	lock->lksb = req->lksb;
 	return res;
 }
 
-/**
- * scst_dlm_lock_wait - Wait until a DLM lock has been granted
- * @ls:     DLM lock space.
- * @mode:   DLM lock mode.
- * @lksb:   DLM lock status block.
- * @flags:  DLM flags.
- * @name:   DLM lock name. Only required for non-conversion requests.
- * @bast:   AST to be invoked in case this lock blocks another one.
+static void scst_dlm_destroy_lock(dlm_lockspace_t *ls, struct scst_lksb *lock, const char *name)
+{
+	scst_dlm_force_unlock_and_drain(ls, lock->request, name);
+	kfree(lock->request);
+	lock->request = NULL;
+	lock->lksb.sb_lkid = 0;
+}
+
+static void scst_dlm_reacquire(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb,
+			       const char *name, void (*bast)(void *, int))
+{
+	while (scst_dlm_acquire(ls, mode, lksb, 0, name, bast) < 0)
+		schedule_timeout_uninterruptible(HZ / 10);
+}
+
+/*
+ * Kernels before 986ae3c2a8df ("dlm: fix race between final callback and
+ * remove") look up the AST at delivery. Even a different AST cannot tell
+ * a delayed grant from a recovery conversion. After the NL probe, wait
+ * for -DLM_EUNLOCK before requesting a fresh grant.
+ *
+ * Keep a CR lock on the resource across replacement so the last copy
+ * of the LVB cannot disappear. Notification locks carry no LVB and the
+ * peer waits for the matching pre/post lock before it can proceed.
  */
 SCST_KUNIT_VISIBLE
 int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
 		       const char *name, void (*bast)(void *, int))
 {
+	struct scst_lksb pin = {};
 	int res;
 
 	SCST_KUNIT_REDIRECT(scst_dlm_lock_wait, ls, mode, lksb, flags, name, bast);
-	init_completion(&lksb->completion);
-	res = dlm_lock(ls, mode, &lksb->lksb, flags,
-		       (void *)name, name ? strlen(name) : 0, 0,
-			    scst_dlm_ast, lksb, bast);
-	if (res < 0)
-		goto out;
-	res = wait_for_completion_timeout(&lksb->completion, 60 * HZ);
-	if (res > 0)
-		res = lksb->lksb.sb_status;
-	else if (res == 0)
-		res = -ETIMEDOUT;
-	if (res < 0) {
-		int res2 = scst_dlm_cancel(ls, lksb, flags, name);
+	res = scst_dlm_acquire(ls, mode, lksb, flags, name, bast);
+	if (res != -EINPROGRESS)
+		return res;
 
-		WARN(res2 < 0, "canceling lock %s / %08x failed: %d\n",
-		     name ? : "?", lksb->lksb.sb_lkid, res2);
-	}
-
-out:
-	return res;
-}
-
-/*
- * scst_dlm_force_unlock_and_drain - Destroy the lkb backing @lksb and wait
- * until the destroying CAST has been observed.
- *
- * After this returns, DLM no longer holds a reference to @lksb: no further
- * AST can fire for it, so the containing storage may be freed.
- *
- * DLM_LKF_FORCEUNLOCK guarantees that a destroying CAST with sb_status
- * -DLM_EUNLOCK will arrive even if an earlier operation is still in flight
- * or a peer is departing (recovery synthesizes the reply in that case via
- * dlm_recover_waiters_pre()). Other (non-destroying) CASTs that may have
- * been pending — e.g. a stale reply for a canceled convert — are logged
- * and the wait continues.
- *
- * The 60s watchdog logs progress but never returns early. The only
- * "hang forever" case is a permanently broken lockspace; md-cluster and
- * gfs2 accept the same constraint.
- */
-static void scst_dlm_force_unlock_and_drain(dlm_lockspace_t *ls,
-					    struct scst_lksb *lksb,
-					    const char *name)
-{
-	unsigned long start = jiffies;
-	u32 lkid = lksb->lksb.sb_lkid;
-	int res;
-
-	init_completion(&lksb->completion);
-	res = dlm_unlock(ls, lkid, DLM_LKF_FORCEUNLOCK, &lksb->lksb, lksb);
-	if (res < 0) {
-		PRINT_ERROR("dlm_unlock(FORCEUNLOCK, lkid=%08x, name=%s) submission failed: %d",
-			    lkid, name ? : "?", res);
-		return;
-	}
-
-	while (true) {
-		long wait = wait_for_completion_timeout(&lksb->completion, 60 * HZ);
-
-		if (wait > 0) {
-			int status = lksb->lksb.sb_status;
-
-			if (status == -DLM_EUNLOCK)
-				return;
-
-			PRINT_WARNING("stale CAST (lkid=%08x name=%s status=%d %ums)",
-				      lkid, name ? : "?", status,
-				      jiffies_to_msecs(jiffies - start));
-			continue;
-		}
-
-		PRINT_WARNING("draining FORCEUNLOCK (lkid=%08x name=%s, %ums)",
-			      lkid, name ? : "?",
-			      jiffies_to_msecs(jiffies - start));
-	}
+	/* A missed data upgrade must roll back. */
+	if (!bast)
+		scst_dlm_reacquire(ls, DLM_LOCK_CR, &pin, name, NULL);
+	scst_dlm_destroy_lock(ls, lksb, name);
+	scst_dlm_reacquire(ls, bast ? mode : DLM_LOCK_CR, lksb, name, bast);
+	if (pin.lksb.sb_lkid)
+		scst_dlm_destroy_lock(ls, &pin, name);
+	return !bast && mode != DLM_LOCK_CR ? -ETIMEDOUT : 0;
 }
 
 /* Number of persistent reservation registrants. */
@@ -396,6 +567,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 
 	for (i = 0; i < nr_registrants; i++) {
 		struct pr_reg_lvb *reg_lvb;
+		char reg_name[32];
 		u16 rel_tgt_id;
 
 		reg_lvb = (struct pr_reg_lvb *)reg_lksb[i].lksb.sb_lvbptr;
@@ -407,6 +579,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16, 1,
 			       reg_lvb->tid, scst_tid_size(reg_lvb->tid), 1);
 #endif
+		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
 		reg = scst_pr_find_reg(dev, reg_lvb->tid, rel_tgt_id);
 		if (reg && reg->key != reg_lvb->key) {
 			scst_pr_remove_registrant(dev, reg);
@@ -419,6 +592,8 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		if (reg) {
 			scst_dlm_pr_rm_reg_ls(ls, reg, false);
 			reg->lksb.lksb.sb_lkid = reg_lksb[i].lksb.sb_lkid;
+			reg->lksb.request = reg_lksb[i].request;
+			reg_lksb[i].request = NULL;
 			reg->dlm_idx = i;
 			reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
 			reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
@@ -430,9 +605,6 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 						   lvb->pr_type);
 			}
 		} else {
-			char reg_name[32];
-
-			snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
 			PRINT_ERROR("pr_add_registrant %s.%s failed\n",
 				    dev->virt_name, reg_name);
 			scst_dlm_remove_lock(ls, &reg_lksb[i], reg_name);
@@ -463,7 +635,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		}
 
 		scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, NULL,
+				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_name,
 				   NULL);
 	}
 
@@ -875,8 +1047,7 @@ void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const cha
 			      lksb->lksb.sb_lkid, name ? : "?", res,
 			      jiffies_to_msecs(jiffies - start));
 
-	scst_dlm_force_unlock_and_drain(ls, lksb, name);
-	lksb->lksb.sb_lkid = 0;
+	scst_dlm_destroy_lock(ls, lksb, name);
 }
 
 static void scst_dlm_remove_locks(struct scst_pr_dlm_data *pr_dlm,
@@ -974,8 +1145,12 @@ out:
 
 static void release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
 {
+	struct scst_dlm_request *req, *tmp;
+	LIST_HEAD(retired);
 	int res;
 
+	/* Detach before DLM can recycle the lockspace address. */
+	scst_dlm_collect_retired(ls, &retired);
 	res = dlm_release_lockspace(ls, 1);
 	if (res) {
 		PRINT_ERROR("releasing lockspace for %s failed: %d",
@@ -993,8 +1168,17 @@ static void release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
 			PRINT_ERROR("forcibly releasing lockspace for %s failed: %d",
 				    cl_dev_id, res);
 	}
-	if (res == 0)
-		PRINT_INFO("released lockspace for %s", cl_dev_id);
+	if (res) {
+		mutex_lock(&scst_dlm_retired_mutex);
+		list_splice(&retired, &scst_dlm_retired);
+		mutex_unlock(&scst_dlm_retired_mutex);
+		return;
+	}
+	list_for_each_entry_safe(req, tmp, &retired, entry) {
+		list_del(&req->entry);
+		kfree(req);
+	}
+	PRINT_INFO("released lockspace for %s", cl_dev_id);
 }
 
 /* Initialize DLM lockspace. */
@@ -1034,6 +1218,14 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 		 pr_dlm->cl_dev_id);
 
 	flags = DLM_LSFL_NEWEXCL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+	/*
+	 * Commit f328a26eeb53 ("dlm: introduce DLM_LSFL_SOFTIRQ_SAFE").
+	 * Our callbacks only signal completions or queue work. Avoid
+	 * allocating a callback for every grant and unlock outside recovery.
+	 */
+	flags |= DLM_LSFL_SOFTIRQ;
+#endif
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
 	/*
 	 * See also commit 12cda13cfd53 ("fs: dlm: remove DLM_LSFL_FS from uapi")
@@ -1310,7 +1502,8 @@ static void scst_dlm_reserve(struct scst_device *dev, struct scst_session *sess)
 
 static void scst_dlm_pre_bast(void *bastarg, int mode)
 {
-	struct scst_lksb *pre_lksb = bastarg;
+	struct scst_dlm_request *req = bastarg;
+	struct scst_lksb *pre_lksb = req->notify;
 	struct scst_pr_dlm_data *pr_dlm = pre_lksb->pr_dlm;
 	const bool join = pre_lksb == &pr_dlm->pre_join_lksb;
 
@@ -1321,19 +1514,28 @@ static void scst_dlm_pre_bast(void *bastarg, int mode)
 		queue_work(pr_dlm->from_wq, &pr_dlm->pre_upd_work);
 }
 
+/* Do not release one side of the handshake until the other is armed. */
+static void scst_dlm_convert_notify(struct scst_pr_dlm_data *pr_dlm, struct scst_lksb *lksb,
+				    int mode, const char *fmt, void (*bast)(void *, int))
+{
+	char name[32];
+
+	snprintf(name, sizeof(name), fmt, (int)pr_dlm->local_nodeid);
+	while (scst_dlm_lock_wait(pr_dlm->ls, mode, lksb, DLM_LKF_CONVERT, name, bast) < 0)
+		schedule_timeout_uninterruptible(HZ / 10);
+}
+
 static void scst_pre_join_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, pre_join_work);
-	dlm_lockspace_t *ls;
 
 	mutex_lock(&pr_dlm->ls_mutex);
-	ls = pr_dlm->ls;
-	if (ls) {
-		scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->post_join_lksb,
-				   DLM_LKF_CONVERT, NULL, scst_dlm_post_bast);
-		scst_dlm_lock_wait(ls, DLM_LOCK_NL, &pr_dlm->pre_join_lksb,
-				   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
+	if (pr_dlm->ls) {
+		scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_join_lksb, DLM_LOCK_EX,
+					PR_POST_JOIN_LOCK, scst_dlm_post_bast);
+		scst_dlm_convert_notify(pr_dlm, &pr_dlm->pre_join_lksb, DLM_LOCK_NL,
+					PR_PRE_JOIN_LOCK, scst_dlm_pre_bast);
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
@@ -1343,22 +1545,21 @@ void scst_pre_upd_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, pre_upd_work);
-	dlm_lockspace_t *ls;
 
 	mutex_lock(&pr_dlm->ls_mutex);
-	ls = pr_dlm->ls;
-	if (ls) {
-		scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->post_upd_lksb,
-				   DLM_LKF_CONVERT, NULL, scst_dlm_post_bast);
-		scst_dlm_lock_wait(ls, DLM_LOCK_NL, &pr_dlm->pre_upd_lksb,
-				   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
+	if (pr_dlm->ls) {
+		scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_upd_lksb, DLM_LOCK_EX,
+					PR_POST_UPDATE_LOCK, scst_dlm_post_bast);
+		scst_dlm_convert_notify(pr_dlm, &pr_dlm->pre_upd_lksb, DLM_LOCK_NL,
+					PR_PRE_UPDATE_LOCK, scst_dlm_pre_bast);
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
 
 static void scst_dlm_post_bast(void *bastarg, int mode)
 {
-	struct scst_lksb *post_lksb = bastarg;
+	struct scst_dlm_request *req = bastarg;
+	struct scst_lksb *post_lksb = req->notify;
 	struct scst_pr_dlm_data *pr_dlm = post_lksb->pr_dlm;
 	const bool join = post_lksb == &pr_dlm->post_join_lksb;
 
@@ -1387,8 +1588,8 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 	ls = pr_dlm->ls;
 	if (!ls)
 		goto unlock_ls;
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->pre_join_lksb,
-			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
+	scst_dlm_convert_notify(pr_dlm, &pr_dlm->pre_join_lksb, DLM_LOCK_EX,
+				PR_PRE_JOIN_LOCK, scst_dlm_pre_bast);
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
@@ -1412,9 +1613,8 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 			   NULL);
 
 unlock_pr:
-	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb.lksb,
-		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
-		      &pr_dlm->post_join_lksb, scst_dlm_post_bast);
+	scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_join_lksb, DLM_LOCK_NL,
+				PR_POST_JOIN_LOCK, scst_dlm_post_bast);
 
 	PRINT_INFO("Finished copying PR state to the DLM");
 
@@ -1453,8 +1653,8 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 	ls = pr_dlm->ls;
 	if (!ls)
 		goto unlock_ls;
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->pre_upd_lksb,
-			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
+	scst_dlm_convert_notify(pr_dlm, &pr_dlm->pre_upd_lksb, DLM_LOCK_EX,
+				PR_PRE_UPDATE_LOCK, scst_dlm_pre_bast);
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
@@ -1475,9 +1675,8 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 			   NULL);
 
 unlock_pr:
-	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb.lksb,
-		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
-		      &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
+	scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_upd_lksb, DLM_LOCK_NL,
+				PR_POST_UPDATE_LOCK, scst_dlm_post_bast);
 
 	scst_dlm_update_nodeids(pr_dlm);
 
@@ -1488,15 +1687,6 @@ unlock_ls:
 		queue_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work);
 	else if (modified_lvb)
 		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
-}
-
-/*
- * The registered callback retains the mutable parameter type required by its
- * interface.
- */
-/* cppcheck-suppress constParameterCallback symbolName=astarg */
-static void scst_dlm_post_ast(void *astarg)
-{
 }
 
 /*
@@ -1627,6 +1817,20 @@ err_free:
 	goto out;
 }
 
+/* Even a drained timeout leaves us without exclusion. */
+static void scst_dlm_lock_for_cleanup(struct scst_pr_dlm_data *pr_dlm, struct scst_lksb *pr_lksb)
+{
+	dlm_lockspace_t *ls = pr_dlm->ls;
+
+	for (;;) {
+		memset(pr_lksb, 0, sizeof(*pr_lksb));
+		if (!scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL))
+			break;
+		schedule_timeout_uninterruptible(HZ);
+	}
+	mutex_lock(&pr_dlm->ls_mutex);
+}
+
 /*
  * Note: The caller must ensure that get_lockspace() is not invoked
  * concurrently with scst_pr_dlm_cleanup(). This can be realized by suspending
@@ -1650,10 +1854,7 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		return;
 	ls = pr_dlm->ls;
 	if (ls) {
-		memset(&pr_lksb, 0, sizeof(pr_lksb));
-
-		scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_lksb, 0, PR_LOCK, NULL);
-		mutex_lock(&pr_dlm->ls_mutex);
+		scst_dlm_lock_for_cleanup(pr_dlm, &pr_lksb);
 		scst_dlm_remove_locks(pr_dlm, ls);
 		pr_dlm->ls = NULL;
 		mutex_unlock(&pr_dlm->ls_mutex);

@@ -2052,13 +2052,10 @@ int scst_set_thr_cpu_mask(struct scst_cmd_threads *cmd_threads,
 
 struct scst_pr_dlm_data;
 
-/*
- * DLM lock status block with completion for notifying completion of
- * synchronous DLM lock operations.
- */
+/* The caller may go away before DLM dispatches the cancellation AST. */
 struct scst_lksb {
-	struct dlm_lksb  lksb;
-	struct completion completion;
+	struct dlm_lksb lksb;
+	struct scst_dlm_request *request;
 	struct scst_pr_dlm_data *pr_dlm;
 };
 

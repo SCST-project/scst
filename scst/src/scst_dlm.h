@@ -37,6 +37,18 @@
 #define PR_REG_LOCK		"pr_reg_%02d"
 #define PR_REG_UA_LOCK		"pr_reg_%02d_ua_%02d"
 
+/* DLM retains both the status block and the callback argument. */
+struct scst_dlm_request {
+	struct dlm_lksb lksb;
+	struct completion completion;
+	struct completion drained;
+	/* Only notification locks have a blocking callback. */
+	struct scst_lksb *notify;
+	struct list_head entry;
+	dlm_lockspace_t *ls;
+	struct work_struct reap_work;
+};
+
 /*
  * Data members needed for managing PR data via the DLM.
  *
