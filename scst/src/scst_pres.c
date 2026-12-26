@@ -51,6 +51,7 @@
 #endif
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -993,11 +994,13 @@ write_error_close:
 	return res;
 }
 
-static int scst_pr_write_empty_header(struct file *file)
+SCST_KUNIT_VISIBLE
+int scst_pr_write_empty_header(struct file *file)
 {
 	loff_t pos = 0;
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_pr_write_empty_header, file);
 	res = kernel_write(file, &scst_pr_empty_header, sizeof(scst_pr_empty_header), &pos);
 	if (res != sizeof(scst_pr_empty_header))
 		return res < 0 ? res : -EIO;

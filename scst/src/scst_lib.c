@@ -6348,6 +6348,7 @@ static void scst_complete_request_sense(struct scst_cmd *req_cmd)
  */
 struct file *scst_filp_open(const char *filename, int flags, umode_t mode)
 {
+	SCST_KUNIT_REDIRECT(scst_filp_open, filename, flags, mode);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
 	 * See also commit 67c54d1d730a ("fs: add scoped_with_init_fs()") # v7.3.
@@ -15853,6 +15854,7 @@ int scst_remove_file(const char *name)
 
 	TRACE_ENTRY();
 
+	SCST_KUNIT_REDIRECT(scst_remove_file, name);
 	res = scst_kern_path(name, 0, &path);
 	if (!res)
 		res = scst_vfs_unlink_and_put(&path);

@@ -9,6 +9,7 @@ scst-kunit-scst := \
 	kunit/event/scst_event_fixture.o \
 	kunit/event/suites/scst_kunit_event_import.o \
 	kunit/event/suites/scst_kunit_event_delivery.o \
+	kunit/lib/suites/scst_kunit_aptpl.o \
 	kunit/lib/suites/scst_kunit_capacity.o \
 	kunit/lib/suites/scst_kunit_lib.o \
 	kunit/lib/suites/scst_kunit_percpu_ref.o \

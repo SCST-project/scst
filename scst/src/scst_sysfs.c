@@ -3450,7 +3450,8 @@ static ssize_t scst_dev_force_pr_aptpl_store(struct kobject *kobj,
 	return count;
 }
 
-static struct kobj_attribute dev_force_pr_aptpl_attr =
+SCST_KUNIT_VISIBLE
+struct kobj_attribute dev_force_pr_aptpl_attr =
 	__ATTR(force_pr_aptpl, 0644, scst_dev_force_pr_aptpl_show, scst_dev_force_pr_aptpl_store);
 
 /*
