@@ -825,6 +825,8 @@ static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 	int i, res;
 	char lock_name[32];
 
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+
 	memset(&lksb, 0, sizeof(lksb));
 	for (i = 0; i < pr_dlm->participants; i++) {
 		if (pr_dlm->nodeid[i] == pr_dlm->local_nodeid)
@@ -1177,29 +1179,50 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
 	return dev->pr_is_set;
 }
 
-static void scst_dlm_pr_write_lock(struct scst_device *dev,
-				   struct scst_lksb *pr_lksb)
+/*
+ * DLM assigns an ID before it grants PR_LOCK. In particular a LUN reset
+ * can time out while the holder is waiting for the task management thread
+ * to run an abort. Do not wait on the holder's ls_mutex after cancellation.
+ * Record the owner only once both locks have been granted.
+ */
+static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_lksb,
+				  bool notify)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	dlm_lockspace_t *ls;
+	dlm_lockspace_t *ls = pr_dlm->ls;
+	int res;
 
 	memset(pr_lksb, 0, sizeof(*pr_lksb));
 
-	ls = pr_dlm->ls;
-	if (!ls)
-		goto out;
-
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
-	if (pr_lksb->lksb.sb_lkid) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-		scst_dlm_lock_wait(ls, DLM_LOCK_PW,
-				   &pr_dlm->data_lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-				   PR_DATA_LOCK, NULL);
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
+	if (res < 0) {
+		/* A grant can race the cancellation. Drain a surviving lock. */
+		if (pr_lksb->lksb.sb_status != -DLM_ECANCEL)
+			scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+		return;
 	}
 
-out:
+	mutex_lock(&pr_dlm->ls_mutex);
+	if (notify) {
+		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+	}
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
+	if (res < 0) {
+		if (notify)
+			scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		mutex_unlock(&pr_dlm->ls_mutex);
+		scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
+		return;
+	}
+	pr_lksb->pr_dlm = pr_dlm;
+}
+
+static void scst_dlm_pr_write_lock(struct scst_device *dev,
+				   struct scst_lksb *pr_lksb)
+{
+	scst_dlm_lock_command(dev, pr_lksb, true);
 	/*
 	 * Note: invoking scst_copy_from_dlm(dev) here is not necessary
 	 * because that function is already invoked after joining the
@@ -1216,7 +1239,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 
 	scst_pr_write_unlock(dev);
 
-	if (!pr_lksb->lksb.sb_lkid)
+	if (!pr_lksb->pr_dlm)
 		return;
 
 	scst_copy_to_dlm(dev, ls);
@@ -1224,6 +1247,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 			   NULL);
 	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
 }
 
@@ -1238,23 +1262,8 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 			      struct scst_lksb *pr_lksb)
 	__acquires(&dev->dev_lock)
 {
-	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
-	dlm_lockspace_t *ls;
-
 	WARN_ON_ONCE(in_hardirq() || irqs_disabled());
-	memset(pr_lksb, 0, sizeof(*pr_lksb));
-	ls = pr_dlm->ls;
-	if (!ls)
-		goto out;
-
-	scst_dlm_lock_wait(ls, DLM_LOCK_EX, pr_lksb, 0, PR_LOCK, NULL);
-	if (pr_lksb->lksb.sb_lkid) {
-		scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-				   PR_DATA_LOCK, NULL);
-	}
-
-out:
+	scst_dlm_lock_command(dev, pr_lksb, false);
 	spin_lock_bh(&dev->dev_lock);
 }
 
@@ -1269,7 +1278,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 
 	spin_unlock_bh(&dev->dev_lock);
 
-	if (!pr_lksb->lksb.sb_lkid)
+	if (!pr_lksb->pr_dlm)
 		return;
 
 	update_lvb = (be32_to_cpu(lvb->reserved_by_nodeid) !=
@@ -1284,6 +1293,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	}
+	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
 }
 
