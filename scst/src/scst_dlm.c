@@ -1732,6 +1732,7 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 	WARN_ON_ONCE(in_hardirq() || irqs_disabled());
 	scst_dlm_lock_command(dev, pr_lksb, false);
 	spin_lock_bh(&dev->dev_lock);
+	dev->pr_dlm->had_local_reservation = !!dev->reserved_by;
 }
 
 static void scst_dlm_res_unlock(struct scst_device *dev,
@@ -1741,21 +1742,75 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = pr_dlm->ls;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
-	bool update_lvb;
+	bool released = pr_dlm->had_local_reservation && !dev->reserved_by;
+	bool update_lvb = pr_lksb->pr_dlm &&
+			  be32_to_cpu(lvb->reserved_by_nodeid) != pr_dlm->reserved_by_nodeid;
 
 	spin_unlock_bh(&dev->dev_lock);
-
-	if (!pr_lksb->pr_dlm)
+	if (!pr_lksb->pr_dlm) {
+		/* Session teardown cannot retry the operation like a command. */
+		if (released && ls)
+			queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, 0);
 		return;
-
-	update_lvb = (be32_to_cpu(lvb->reserved_by_nodeid) !=
-		      pr_dlm->reserved_by_nodeid);
+	}
 
 	scst_dlm_write_data(dev, ls, update_lvb);
 	if (update_lvb) {
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	}
+	scst_dlm_unlock_command(pr_dlm);
+}
+
+/*
+ * A reset or disconnect can clear a local holder after a real cancellation.
+ * Retry without a session reference. PR_LOCK serializes us with the next
+ * reservation. Only clear our own node ID if it still has no local holder.
+ */
+static void scst_dlm_release_work(struct work_struct *work)
+{
+	struct scst_pr_dlm_data *pr_dlm = container_of(work, struct scst_pr_dlm_data,
+						      release_work.work);
+	struct scst_device *dev = pr_dlm->dev;
+	dlm_lockspace_t *ls;
+	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
+	struct scst_lksb pr_lksb;
+	bool invalid, release;
+	int res;
+
+	scst_dlm_lock_command(dev, &pr_lksb, false);
+	if (!pr_lksb.pr_dlm) {
+		queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, HZ);
+		return;
+	}
+	ls = pr_dlm->ls;
+
+	invalid = (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) || lvb->version != 1;
+	spin_lock_bh(&dev->dev_lock);
+	release = !invalid && !dev->reserved_by &&
+		  be32_to_cpu(lvb->reserved_by_nodeid) == pr_dlm->local_nodeid;
+	if (release)
+		lvb->reserved_by_nodeid = 0;
+	spin_unlock_bh(&dev->dev_lock);
+
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
+				 DLM_LKF_CONVERT | (release ? DLM_LKF_VALBLK : 0),
+				 PR_DATA_LOCK, NULL);
+	/*
+	 * A failed conversion leaves PW granted. Asking for PW again with
+	 * VALBLK would write the cleared holder without notifying peers.
+	 * Retry CR under the same PR_LOCK. On a second failure drop PW
+	 * and let a fresh import correct any abandoned reservation.
+	 */
+	if (res)
+		res = scst_dlm_downgrade_data(pr_dlm, ls, release);
+	if (!res && release)
+		scst_trigger_reread_lvb(pr_dlm, ls);
+	else if (!res && invalid)
+		res = scst_dlm_repair_data(pr_dlm, ls);
+	if (res)
+		scst_dlm_import_failed(pr_dlm, res);
+
 	scst_dlm_unlock_command(pr_dlm);
 }
 
@@ -2080,6 +2135,7 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->copy_to_dlm_work, scst_copy_to_dlm_work);
 	INIT_DELAYED_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
 	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
+	INIT_DELAYED_WORK(&pr_dlm->release_work, scst_dlm_release_work);
 
 	pr_dlm->cl_dev_id = kstrdup(cl_dev_id, GFP_KERNEL);
 	if (!pr_dlm->cl_dev_id)
@@ -2125,6 +2181,9 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		return;
 	ls = pr_dlm->ls;
 	if (ls) {
+		/* No more producers. Finish a pending release before detaching. */
+		flush_delayed_work(&pr_dlm->release_work);
+		cancel_delayed_work_sync(&pr_dlm->release_work);
 		/* Even a drained timeout leaves us without exclusion. */
 		while (scst_dlm_acquire_pr(pr_dlm, ls, &waiter))
 			schedule_timeout_uninterruptible(HZ);
