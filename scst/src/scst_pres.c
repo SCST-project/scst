@@ -756,9 +756,8 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	pos = 0;
 	rc = kernel_read(file, buf, file_size, &pos);
 	if (rc != file_size) {
-		PRINT_ERROR("Unable to read file '%s' - error %d",
-			    file_name, rc);
-		res = rc;
+		res = rc < 0 ? rc : -EIO;
+		PRINT_ERROR("Unable to read file '%s' - error %d", file_name, res);
 		goto out_close;
 	}
 
@@ -893,11 +892,80 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 	}
 
 out_dump:
+	/*
+	 * Only a clear leaves a signed header without registrations. Its
+	 * flags may still describe the old reservation if the write failed
+	 * after truncation. Normal saves sign both copies last.
+	 */
+	if (list_empty(&dev->dev_registrants_list)) {
+		if (dev->pr_is_set)
+			scst_pr_clear_reservation(dev);
+		dev->pr_aptpl = 0;
+	}
 	scst_pr_dump_prs(dev, false);
 
 out:
 	TRACE_EXIT_RES(res);
 	return res;
+}
+
+static void scst_pr_remove_file(const char *name)
+{
+	int res = scst_remove_file(name);
+
+	if (res && res != -ENOENT)
+		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
+}
+
+/* A failed unlink must not leave a restorable reservation behind. */
+static void scst_pr_clear_file(const char *name)
+{
+	struct {
+		u64 sign;
+		u64 version;
+		u8 aptpl, is_set, type, scope;
+	} __packed empty = {
+		.sign = SCST_PR_FILE_SIGN,
+		.version = SCST_PR_FILE_VERSION,
+		.type = (u8)TYPE_UNSPECIFIED,
+		.scope = SCOPE_LU,
+	};
+	struct file *file;
+	loff_t pos = 0;
+	int res, rc;
+
+	res = scst_remove_file(name);
+	if (!res || res == -ENOENT)
+		return;
+
+	/* Only overwrite a surviving regular file. Never create a new copy. */
+	file = scst_filp_open(name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+	if (IS_ERR(file)) {
+		res = PTR_ERR(file);
+		if (res == -ENOENT)
+			return;
+		goto error;
+	}
+	res = -EINVAL;
+	if (!S_ISREG(file_inode(file)->i_mode))
+		goto close;
+
+	/* Keep the signature and version even if rewriting the flags fails. */
+	res = vfs_truncate(&file->f_path, sizeof(empty));
+	if (res)
+		goto close;
+	res = kernel_write(file, &empty, sizeof(empty), &pos);
+	rc = vfs_fsync(file, 0);
+	if (res == sizeof(empty))
+		res = rc;
+	else if (res >= 0)
+		res = -EIO;
+close:
+	filp_close(file, NULL);
+	if (!res)
+		return;
+error:
+	PRINT_CRIT_ERROR("Unable to clear PR file '%s' - error %d", name, res);
 }
 
 static void scst_pr_remove_device_files(struct scst_device *dev)
@@ -907,9 +975,9 @@ static void scst_pr_remove_device_files(struct scst_device *dev)
 	scst_assert_pr_mutex_held(dev);
 
 	if (dev->pr_file_name)
-		scst_remove_file(dev->pr_file_name);
+		scst_pr_clear_file(dev->pr_file_name);
 	if (dev->pr_file_name1)
-		scst_remove_file(dev->pr_file_name1);
+		scst_pr_clear_file(dev->pr_file_name1);
 
 	TRACE_EXIT();
 }
@@ -934,7 +1002,11 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	scst_copy_file(dev->pr_file_name, dev->pr_file_name1);
+	res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
+	if (res) {
+		PRINT_ERROR("Unable to back up PR file '%s' - error %d", dev->pr_file_name, res);
+		goto out;
+	}
 
 	file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file)) {
@@ -1053,22 +1125,13 @@ out:
 	return;
 
 write_error:
+	res = res < 0 ? res : -EIO;
 	PRINT_ERROR("Error writing to '%s' - error %d", dev->pr_file_name, res);
 
 write_error_close:
 	filp_close(file, NULL);
 
-	{
-		struct path path;
-		int rc;
-
-		rc = scst_kern_path(dev->pr_file_name, 0, &path);
-		if (!rc)
-			scst_vfs_unlink_and_put(&path);
-		else
-			TRACE_PR("Unable to lookup '%s' - error %d",
-				 dev->pr_file_name, rc);
-	}
+	scst_pr_remove_file(dev->pr_file_name);
 	goto out;
 }
 

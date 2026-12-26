@@ -6348,6 +6348,8 @@ static void scst_complete_request_sense(struct scst_cmd *req_cmd)
  */
 struct file *scst_filp_open(const char *filename, int flags, umode_t mode)
 {
+	SCST_KUNIT_REDIRECT(scst_filp_open, filename, flags, mode);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
 	 * See also commit 67c54d1d730a ("fs: add scoped_with_init_fs()") # v7.3.
@@ -6364,6 +6366,8 @@ EXPORT_SYMBOL(scst_filp_open);
 
 int scst_kern_path(const char *name, unsigned int flags, struct path *path)
 {
+	SCST_KUNIT_REDIRECT(scst_kern_path, name, flags, path);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
 	 * See also commit 67c54d1d730a ("fs: add scoped_with_init_fs()") # v7.3.
@@ -6513,6 +6517,8 @@ loff_t scst_file_or_bdev_size(const char *path)
 	enum { INVALID_FILE_MODE = 0 };
 	umode_t mode = INVALID_FILE_MODE;
 	loff_t res;
+
+	SCST_KUNIT_REDIRECT(scst_file_or_bdev_size, path);
 
 	res = scst_file_size(path, &mode);
 	if (S_ISREG(mode))
@@ -15747,28 +15753,49 @@ out_unlock:
 
 /* Abstract vfs_unlink() for different kernel versions (as possible) */
 
-void scst_vfs_unlink_and_put(struct path *path)
+SCST_KUNIT_VISIBLE
+int scst_unlink_and_put(struct path *path)
 {
+	int res;
+
+	SCST_KUNIT_REDIRECT(scst_unlink_and_put, path);
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
-	vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
+	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
-	vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
-		   NULL);
+	res = vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
+			 NULL);
 #else
-	vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
-		   NULL);
+	res = vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
+			 NULL);
 #endif
 	path_put(path);
+	return res;
+}
+
+void scst_vfs_unlink_and_put(struct path *path)
+{
+	scst_unlink_and_put(path);
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
-int scst_copy_file(const char *src, const char *dest)
+static int scst_write_backup(struct file *file, const void *buf, size_t len)
+{
+	loff_t pos = 0;
+	ssize_t res = kernel_write(file, buf, len, &pos);
+
+	if (res != len)
+		return res < 0 ? res : -EIO;
+	return vfs_fsync(file, 0);
+}
+
+int scst_backup_file(const char *src, const char *dest)
 {
 	int res = 0;
 	loff_t file_size, pos;
-	u8 *buf = NULL;
+	u8 *buf = NULL, first;
 	struct file *file_src = NULL, *file_dest = NULL;
 
 	TRACE_ENTRY();
@@ -15782,6 +15809,9 @@ int scst_copy_file(const char *src, const char *dest)
 	TRACE_DBG("Copying '%s' into '%s'", src, dest);
 
 	file_size = scst_file_or_bdev_size(src);
+	/* A first save or an interrupted truncate has no data to back up. */
+	if (file_size == -ENOENT || file_size == 0)
+		goto out;
 	if (file_size < 0) {
 		res = file_size;
 		goto out;
@@ -15791,7 +15821,22 @@ int scst_copy_file(const char *src, const char *dest)
 	if (IS_ERR(file_src)) {
 		res = PTR_ERR(file_src);
 		TRACE_DBG("Unable to open file '%s' - error %d", src, res);
-		goto out_free;
+		goto out;
+	}
+
+	buf = vmalloc(file_size);
+	if (!buf) {
+		res = -ENOMEM;
+		PRINT_ERROR("%s", "Unable to allocate temporary buffer");
+		goto out_close;
+	}
+
+	pos = 0;
+	res = kernel_read(file_src, buf, file_size, &pos);
+	if (res != file_size) {
+		res = res < 0 ? res : -EIO;
+		PRINT_ERROR("Unable to read file '%s' - error %d", src, res);
+		goto out_close;
 	}
 
 	file_dest = scst_filp_open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -15802,40 +15847,23 @@ int scst_copy_file(const char *src, const char *dest)
 		goto out_close;
 	}
 
-	buf = vmalloc(file_size);
-	if (!buf) {
-		res = -ENOMEM;
-		PRINT_ERROR("%s", "Unable to allocate temporary buffer");
-		goto out_skip;
-	}
+	/*
+	 * Both PR and mode page signatures start with a nonzero byte. Keep
+	 * the copy unsigned until all records are on disk. A short write
+	 * could otherwise leave a signed PR header without registrations.
+	 */
+	first = buf[0];
+	buf[0] = 0;
+	res = scst_write_backup(file_dest, buf, file_size);
+	if (!res)
+		res = scst_write_backup(file_dest, &first, sizeof(first));
+	if (res)
+		PRINT_ERROR("Unable to save backup file '%s' - error %d", dest, res);
 
-	pos = 0;
-	res = kernel_read(file_src, buf, file_size, &pos);
-	if (res != file_size) {
-		PRINT_ERROR("Unable to read file '%s' - error %d", src, res);
-		goto out_skip;
-	}
-
-	pos = 0;
-	res = kernel_write(file_dest, buf, file_size, &pos);
-	if (res != file_size) {
-		PRINT_ERROR("Unable to write to '%s' - error %d", dest, res);
-		goto out_skip;
-	}
-
-	res = vfs_fsync(file_dest, 0);
-	if (res != 0) {
-		PRINT_ERROR("fsync() of the backup PR file failed: %d", res);
-		goto out_skip;
-	}
-
-out_skip:
 	filp_close(file_dest, NULL);
 
 out_close:
 	filp_close(file_src, NULL);
-
-out_free:
 	vfree(buf);
 
 out:
@@ -15852,7 +15880,7 @@ int scst_remove_file(const char *name)
 
 	res = scst_kern_path(name, 0, &path);
 	if (!res)
-		scst_vfs_unlink_and_put(&path);
+		res = scst_unlink_and_put(&path);
 	else
 		TRACE_DBG("Unable to lookup file '%s' - error %d", name, res);
 
@@ -15872,8 +15900,8 @@ int scst_write_file_transactional(const char *name, const char *name1,
 
 	TRACE_ENTRY();
 
-	res = scst_copy_file(name, name1);
-	if (res != 0 && (res != -ENOENT))
+	res = scst_backup_file(name, name1);
+	if (res != 0)
 		goto out;
 
 	file = scst_filp_open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
