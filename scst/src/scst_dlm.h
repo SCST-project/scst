@@ -42,7 +42,6 @@
  *
  * Lock order when using the DLM (from outer to inner):
  * - scst_mutex;
- * - ls_cr_mutex;
  * - PR_LOCK;
  * - ls_mutex;
  * - PR_PRE_UPDATE_LOCK, PR_POST_UPDATE_LOCK, PR_PRE_JOIN_LOCK,
@@ -61,9 +60,6 @@ struct scst_pr_dlm_data {
 	/* Lockspace name suffix. */
 	const char *cl_dev_id;
 
-	/* Mutex that protects initialization of the lockspace pointer. */
-	struct mutex ls_cr_mutex;
-
 	/* Mutex that protects the lock status blocks. */
 	struct mutex ls_mutex;
 
@@ -72,9 +68,6 @@ struct scst_pr_dlm_data {
 	 * reservation and SPC-2 reservation data for device @dev.
 	 */
 	dlm_lockspace_t *ls;
-
-	/* Time of the latest lockspace creation attempt. */
-	unsigned long latest_lscr_attempt;
 
 	/* Corosync node ID of the local node. */
 	u32 local_nodeid;
