@@ -229,18 +229,27 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	reg->lksb.lksb.sb_lvbptr = (void *)reg->lvb;
 	reg->lksb.lksb.sb_lkid = 0;
 	reg->dlm_idx = -1;
-	reg->registered_by_nodeid = -1;
+	reg->registered_by_nodeid = 0;
 	INIT_LIST_HEAD(&reg->pending_rem_ua_list);
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
+}
+
+/* Deliver to the selected mapping, or discard a partial read on error. */
+static void scst_dlm_complete_uas(struct list_head *head, struct scst_tgt_dev *tgt_dev)
+{
+	struct scst_dlm_rem_ua *ua, *tmp;
+
+	list_for_each_entry_safe(ua, tmp, head, rem_ua_list_entry) {
+		if (tgt_dev)
+			scst_pr_set_ua(tgt_dev, ua->key, ua->asc, ua->ascq);
+		scst_dlm_pr_reg_release_rem_ua(ua);
+	}
 }
 
 SCST_KUNIT_VISIBLE
 void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
 {
-	struct scst_dlm_rem_ua *ua, *tmp;
-
-	list_for_each_entry_safe(ua, tmp, &reg->pending_rem_ua_list, rem_ua_list_entry)
-		scst_dlm_pr_reg_release_rem_ua(ua);
+	scst_dlm_complete_uas(&reg->pending_rem_ua_list, NULL);
 }
 
 static void scst_dlm_drop_retry(struct scst_dev_registrant *reg, int key, int asc, int ascq)
@@ -328,6 +337,37 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 	spin_unlock_bh(&dev->dev_lock);
 
 	return modified_lvb;
+}
+
+/* Read the whole queue before delivering, moving or acknowledging any part. */
+static int scst_dlm_read_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+			     struct scst_dev_registrant *reg, struct list_head *received)
+{
+	const struct pr_reg_lvb *lvb = (void *)reg->lvb;
+	int i;
+
+	for (i = 0; i < be16_to_cpu(lvb->next_rem_ua_idx); i++) {
+		struct scst_dlm_rem_ua *ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, i);
+
+		if (!ua)
+			return -EIO;
+		list_add_tail(&ua->rem_ua_list_entry, received);
+	}
+	return 0;
+}
+
+static int scst_dlm_receive_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+				struct scst_dev_registrant *reg, struct list_head *received)
+{
+	struct pr_reg_lvb *lvb = (void *)reg->lvb;
+	int res;
+
+	res = scst_dlm_read_uas(dev, ls, reg, received);
+	if (!res) {
+		reg->next_rem_ua_idx = 0;
+		lvb->next_rem_ua_idx = 0;
+	}
+	return res;
 }
 
 static struct scst_dlm_rem_ua *scst_dlm_find_ua(const struct list_head *head,
@@ -467,27 +507,19 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			scst_dlm_drop_retry(reg, SCST_LOAD_SENSE(scst_sense_reservation_released));
 		}
 
-		/* Does the registrant have UAs that need to be delivered here? */
-		if (unlikely(reg->registered_by_nodeid == pr_dlm->local_nodeid &&
-			     reg->next_rem_ua_idx)) {
-			int j;
+		/*
+		 * ALL_TG_PT can name the creator even after the nexus connects
+		 * on another node. Only the node with the nexus may acknowledge
+		 * the queue, regardless of which peer reads the LVB first.
+		 */
+		if (unlikely(reg->next_rem_ua_idx && reg->tgt_dev)) {
+			struct scst_tgt_dev *tgt_dev = scst_pr_ua_tgt_dev(dev, reg);
+			LIST_HEAD(received);
+			int rc = scst_dlm_receive_uas(dev, ls, reg, &received);
 
-			for (j = 0; j < reg->next_rem_ua_idx; j++) {
-				struct scst_dlm_rem_ua *ua;
-
-				ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, j);
-				if (ua) {
-					if (reg->tgt_dev)
-						scst_pr_send_ua_reg(dev, reg, ua->key,
-								    ua->asc, ua->ascq);
-					scst_dlm_free_rem_ua(ua);
-				}
-			}
-			/* Reset the incoming queue and tell other nodes to re-read */
-			reg->next_rem_ua_idx = 0;
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
-			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
-			*modified_lvb = true;
+			scst_dlm_complete_uas(&received, rc ? NULL : tgt_dev);
+			if (!rc)
+				*modified_lvb = true;
 		}
 
 		if (!reg->next_rem_ua_idx)
@@ -599,7 +631,9 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 					       &reg->lksb, 0, reg_name, NULL)
 			    >= 0) {
 				reg->dlm_idx = i;
-				reg->registered_by_nodeid = pr_dlm->local_nodeid;
+				/* A peer may have registered our nexus with ALL_TG_PT. */
+				if (reg->tgt_dev || !reg->registered_by_nodeid)
+					reg->registered_by_nodeid = pr_dlm->local_nodeid;
 				reg->next_rem_ua_idx = 0;
 			}
 		}

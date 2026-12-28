@@ -586,31 +586,40 @@ static struct scst_tgt_dev *scst_pr_reg_active_tgt_dev(struct scst_device *dev,
 	return res;
 }
 
+/* Keep the original mapping as a fallback until the replacement is linked. */
+struct scst_tgt_dev *scst_pr_ua_tgt_dev(struct scst_device *dev, struct scst_dev_registrant *reg)
+{
+	if (!reg->tgt_dev)
+		return NULL;
+	return scst_pr_reg_active_tgt_dev(dev, reg) ?: reg->tgt_dev;
+}
+
+void scst_pr_set_ua(struct scst_tgt_dev *tgt_dev, int key, int asc, int ascq)
+{
+	u8 ua[SCST_STANDARD_SENSE_LEN];
+
+	scst_set_sense(ua, sizeof(ua), tgt_dev->dev->d_sense, key, asc, ascq);
+	scst_check_set_UA(tgt_dev, ua, sizeof(ua), 0);
+}
+
 /* Must be called under dev_pr_mutex */
 void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *reg,
 			 int key, int asc, int ascq)
 {
-	static u8 ua[SCST_STANDARD_SENSE_LEN];
-	struct scst_tgt_dev *tgt_dev = NULL;
+	struct scst_tgt_dev *tgt_dev;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
 
-	scst_set_sense(ua, sizeof(ua), dev->d_sense, key, asc, ascq);
-
-	if (reg->tgt_dev) {
-		tgt_dev = scst_pr_reg_active_tgt_dev(dev, reg);
-		if (!tgt_dev)
-			tgt_dev = reg->tgt_dev;
-	}
+	tgt_dev = scst_pr_ua_tgt_dev(dev, reg);
 
 	TRACE_PR("Queueing UA [%x %x %x]: registrant %s/%d (%p), tgt_dev %p, key %016llx",
-		 ua[2], ua[12], ua[13], debug_transport_id_to_initiator_name(reg->transport_id),
+		 key, asc, ascq, debug_transport_id_to_initiator_name(reg->transport_id),
 		 reg->rel_tgt_id, reg, tgt_dev, be64_to_cpu(reg->key));
 
 	if (tgt_dev)
-		scst_check_set_UA(tgt_dev, ua, sizeof(ua), 0);
+		scst_pr_set_ua(tgt_dev, key, asc, ascq);
 	else
 		dev->cl_ops->pr_reg_queue_rem_ua(dev, reg, key, asc, ascq);
 

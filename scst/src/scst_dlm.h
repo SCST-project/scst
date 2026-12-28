@@ -152,8 +152,8 @@ struct pr_lvb {
  * @version:	version of this structure
  * @is_holder:	sole holder of a single-holder reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
- * @registered_by_nodeid: Corosync node ID of the node holding that
- *		made the registration.
+ * @registered_by_nodeid: Corosync node ID recorded on slot assignment.
+ *		For ALL_TG_PT this may identify the creator instead of the nexus.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
  * @pad:	Ensure this struct is a multiple of 8 bytes
  */
