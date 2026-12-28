@@ -413,9 +413,10 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 	dev->pr_holder = NULL;
 	pr_dlm->reserve_issuer = NULL;
 
+	/* Keep the old slot until we know whether its UA locks still apply. */
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry)
-		scst_dlm_pr_rm_reg_ls(ls, reg, false);
+		scst_dlm_remove_lock(ls, &reg->lksb, NULL);
 
 	for (i = 0; i < nr_registrants; i++) {
 		struct pr_reg_lvb *reg_lvb;
@@ -440,6 +441,8 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 						     rel_tgt_id, reg_lvb->key,
 						     false);
 		if (reg) {
+			if (reg->dlm_idx != i)
+				scst_dlm_clear_sent_uas(ls, reg);
 			scst_dlm_pr_rm_reg_ls(ls, reg, false);
 			reg->lksb.lksb.sb_lkid = reg_lksb[i].lksb.sb_lkid;
 			reg->dlm_idx = i;
@@ -486,6 +489,9 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
 			*modified_lvb = true;
 		}
+
+		if (!reg->next_rem_ua_idx)
+			scst_dlm_clear_sent_uas(ls, reg);
 
 		scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
 				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, NULL,
@@ -615,6 +621,10 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 				       reg_name, NULL) >= 0) {
 			reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
+			/* The peer may have acknowledged before our reread work ran. */
+			if (!(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
+			    reg_lvb->version == 1 && !reg_lvb->next_rem_ua_idx)
+				reg->next_rem_ua_idx = 0;
 			memset(reg->lvb, 0, sizeof(reg->lvb));
 			reg_lvb->key = reg->key;
 			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
@@ -644,7 +654,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			if (reg->next_rem_ua_idx == 0)
 				scst_dlm_clear_sent_uas(ls, reg);
 
-			/* A send moves the entry. Retry failures in order. */
+			/* A send can move or free the entry. Retry failures in order. */
 			list_for_each_entry_safe(ua, next, &reg->pending_rem_ua_list,
 						 rem_ua_list_entry) {
 				if (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua))
@@ -1782,7 +1792,7 @@ static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua)
 /*
  * scst_dlm_pr_reg_send_rem_ua - send a unit attention to the registrant on a remote node
  *
- * Return true after publishing the UA. On failure
+ * Return true after publishing the UA or dropping a duplicate. On failure
  * leave it on the pending list for the next update, without a lock.
  */
 static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
@@ -1792,6 +1802,12 @@ static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	struct dlm_ua_lvb *ua_lvb;
 
 	TRACE_ENTRY();
+
+	/* Check sent UAs only after processing the peer's acknowledgment. */
+	if (scst_dlm_find_ua(&reg->sent_rem_ua_list, ua->key, ua->asc, ua->ascq)) {
+		scst_dlm_pr_reg_release_rem_ua(ua);
+		goto out;
+	}
 
 	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx,
 		 reg->next_rem_ua_idx);
@@ -1825,6 +1841,7 @@ static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	reg->next_rem_ua_idx++;
 	list_move_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
 
+out:
 	TRACE_EXIT();
 	return true;
 
