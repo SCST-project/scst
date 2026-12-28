@@ -1082,15 +1082,17 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	if (res < 0)
 		goto release_lockspace;
 
+	/* A fresh resource can leave the buffer from a failed join untouched. */
+	memset(pr_dlm->lvb, 0, sizeof(pr_dlm->lvb));
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
 	if (res < 0)
 		goto release_lockspace;
 
-	if (pr_dlm->data_lksb.lksb.sb_status & DLM_SBF_VALNOTVALID) {
+	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
 		PRINT_ERROR("%s.%s lock value block not valid", dev->virt_name,
 			    PR_DATA_LOCK);
-		memset(pr_dlm->lvb, 0, sizeof(pr_dlm->lvb));
+		goto release_lockspace;
 	}
 
 	snprintf(lock_name, sizeof(lock_name), PR_POST_UPDATE_LOCK,
