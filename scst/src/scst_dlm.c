@@ -164,6 +164,31 @@ static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 			scst_dlm_ast, lksb, bast);
 }
 
+/*
+ * See commit 986ae3c2a8df ("dlm: fix race between final callback and
+ * remove") # v6.10. Only probe a conversion if DLM captures the AST
+ * when queuing it. Older kernels can call the new AST for the old grant.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+/*
+ * A delayed PW grant must not satisfy the wait for our return to CR.
+ * The next conversion reinstalls scst_dlm_ast().
+ */
+static void scst_dlm_revert_ast(void *arg)
+{
+	struct scst_lksb *lksb = arg;
+
+	complete(&lksb->drained);
+}
+
+static int scst_dlm_revert_pw(dlm_lockspace_t *ls, struct scst_lksb *lksb)
+{
+	/* Do not write an LVB that the command has never inspected. */
+	return dlm_lock(ls, DLM_LOCK_CR, &lksb->lksb, DLM_LKF_CONVERT, NULL, 0, 0,
+			scst_dlm_revert_ast, lksb, NULL);
+}
+#endif
+
 static int scst_dlm_submit_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
 				int flags, const char *name, void (*bast)(void *, int))
 {
@@ -279,6 +304,15 @@ static int scst_dlm_wait_for_grant(dlm_lockspace_t *ls, int mode, struct scst_lk
 					return -EINPROGRESS;
 				}
 			}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+			if ((flags & DLM_LKF_CONVERT) && mode == DLM_LOCK_PW) {
+				init_completion(&lksb->drained);
+				if (!scst_dlm_revert_pw(ls, lksb)) {
+					wait_for_completion(&lksb->drained);
+					return lksb->lksb.sb_status ?: -ETIMEDOUT;
+				}
+			}
+#endif
 			if (res < 0 && res != -ENOBUFS)
 				res = scst_dlm_cancel(ls, lksb, flags);
 		}
