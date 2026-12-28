@@ -6,6 +6,34 @@ including the version you plan to install.
 
 ## SCST 3.11
 
+### Minimum kernel version
+
+SCST now requires upstream Linux 3.18 or later. Supported RHEL 7
+kernels based on Linux 3.10 remain an exception. Before stopping SCST,
+check the kernel you plan to boot on each node against the
+[supported kernel list](nightly/conf/nightly.conf) (`ABT_KERNELS`).
+
+### Virtual disk block size
+
+`vdisk_blockio` now checks the block size when opening the backing
+device. For a disk configured with `active=0`, the first attempt to
+open the device may be during failover.
+
+Before upgrading, check each disk's `blocksize` (default 512 bytes)
+against both limits on every node. It must be a power of two.
+
+- Use `lsblk -o NAME,LOG-SEC` to find the backing device's **logical**
+  sector size. SCST rejects a block size smaller than that sector size.
+- Check the maximum block size the planned kernel accepts. For example,
+  on Linux 4.4.302 the SCST backport limits it to `PAGE_SIZE`. With
+  4096-byte pages, an 8192-byte block size fails even on a device with
+  4096-byte logical sectors. `getconf PAGESIZE` reports the page size
+  of the running kernel.
+
+Resolve any mismatch before upgrading. Changing `blocksize` on an
+existing LUN changes the byte offsets addressed by the initiator's
+logical block numbers.
+
 ### Virtual disk mode page backups
 
 #### Affected configurations
