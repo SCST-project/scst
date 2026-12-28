@@ -7,6 +7,8 @@
 #include "scst.h"
 #endif
 
+#include "../../../scst_priv.h"
+#include "../../../scst_pres.h"
 #include "../../../scst_lib_test.h"
 #include "../../../scst_main_test.h"
 #include "../../../scst_dlm.h"
@@ -140,7 +142,162 @@ static void scst_empty_explicit_sg_buffers(struct kunit *test)
 	KUNIT_EXPECT_NULL(test, buf);
 }
 
+static void pr_import_on_detach(struct scst_device *dev)
+{
+	const u8 tid[TID_COMMON_SIZE] = { [8] = 0xab };
+	struct scst_dev_registrant *reg;
+
+	/* Model the last peer update while cleanup waits for PR_LOCK. */
+	scst_pr_write_lock(dev);
+	reg = scst_pr_add_registrant(dev, tid, 100, cpu_to_be64(1), false);
+	scst_pr_write_unlock(dev);
+	KUNIT_EXPECT_NOT_NULL(kunit_get_current_test(), reg);
+	kunit_get_current_test()->priv = dev;
+}
+
+static void scst_pr_cleanup_late_update(struct kunit *test)
+{
+	struct scst_cl_ops ops = scst_no_dlm_cl_ops;
+	struct scst_device *dev;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	scst_pr_init(dev);
+	dev->virt_name = "pr-cleanup-test";
+	INIT_LIST_HEAD(&dev->dev_tgt_dev_list);
+	spin_lock_init(&dev->dev_lock);
+	ops.pr_cleanup = pr_import_on_detach;
+	dev->cl_ops = &ops;
+
+	scst_pr_clear_dev(dev);
+	KUNIT_EXPECT_PTR_EQ(test, test->priv, dev);
+	KUNIT_EXPECT_PTR_EQ(test, dev->cl_ops, &scst_no_dlm_cl_ops);
+	KUNIT_EXPECT_TRUE(test, list_empty(&dev->dev_registrants_list));
+	mutex_destroy(&dev->dev_pr_mutex);
+}
+
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+/* Never pass a fixture lockspace to the real DLM if stub allocation failed. */
+static void dlm_assert_stub(struct kunit *test, void *fn, void *stub)
+{
+	KUNIT_ASSERT_PTR_EQ(test, kunit_hooks.get_static_stub_address(test, fn), stub);
+}
+
+static void dlm_test_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const char *name)
+{
+	lksb->lksb.sb_lkid = 0;
+}
+
+struct dlm_peer_fixture {
+	struct scst_pr_dlm_data dlm;
+	u32 nodes[2];
+	int toggles;
+	bool downgraded;
+	bool detach;
+};
+
+static int dlm_peer_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+			 const char *name, void (*bast)(void *, int))
+{
+	struct kunit *test = kunit_get_current_test();
+	struct dlm_peer_fixture *f = test->priv;
+	struct scst_pr_dlm_data *dlm = &f->dlm;
+
+	lksb->lksb.sb_lkid = 1;
+	if (name && !strcmp(name, PR_LOCK)) {
+		/* The peer owns PR_LOCK and needs our pre-update downgrade. */
+		KUNIT_EXPECT_FALSE(test, mutex_is_locked(&dlm->ls_mutex));
+		if (mutex_is_locked(&dlm->ls_mutex))
+			return -ETIMEDOUT;
+		scst_pre_upd_work(&dlm->pre_upd_work);
+		KUNIT_EXPECT_TRUE(test, f->downgraded);
+		if (f->detach)
+			dlm->ls = NULL;
+	} else if (lksb == &dlm->pre_upd_lksb) {
+		f->downgraded = mode == DLM_LOCK_NL;
+	} else if (mode == DLM_LOCK_PR) {
+		KUNIT_EXPECT_TRUE(test, mutex_is_locked(&dlm->ls_mutex));
+		KUNIT_EXPECT_STREQ(test, name, f->toggles == 1 ? "pr_pre_17" : "pr_post_17");
+		f->toggles++;
+	}
+	return 0;
+}
+
+static void scst_dlm_reread_after_peer_update(struct kunit *test)
+{
+	struct dlm_peer_fixture *f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
+	struct scst_pr_dlm_data *dlm;
+
+	KUNIT_ASSERT_NOT_NULL(test, f);
+	test->priv = f;
+	dlm = &f->dlm;
+	mutex_init(&dlm->ls_mutex);
+	dlm->ls = (void *)dlm;
+	f->nodes[0] = 17;
+	f->nodes[1] = 23;
+	dlm->nodeid = f->nodes;
+	dlm->local_nodeid = 23;
+	dlm->participants = ARRAY_SIZE(f->nodes);
+	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_peer_lock);
+	dlm_assert_stub(test, scst_dlm_lock_wait, dlm_peer_lock);
+	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+	dlm_assert_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
+
+	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	KUNIT_EXPECT_EQ(test, f->toggles, 3);
+
+	/* Teardown won PR_LOCK. Do not notify peers after detachment. */
+	f->detach = true;
+	f->downgraded = false;
+	f->toggles = 0;
+	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	KUNIT_EXPECT_EQ(test, f->toggles, 0);
+	KUNIT_EXPECT_TRUE(test, f->downgraded);
+	mutex_destroy(&dlm->ls_mutex);
+}
+
+static struct workqueue_struct *dlm_fail_workqueue(const char *name, const char *suffix)
+{
+	int *remaining = kunit_get_current_test()->priv;
+
+	(*remaining)--;
+	if (!*remaining)
+		return NULL;
+	return alloc_ordered_workqueue("%s_%s", 0, name, suffix);
+}
+
+static int dlm_unexpected_join(char **entries)
+{
+	KUNIT_FAIL(kunit_get_current_test(), "lockspace setup with a missing workqueue");
+	return -EIO;
+}
+
+static void scst_dlm_workqueue_failures(struct kunit *test)
+{
+	struct scst_device *dev;
+	int i, remaining;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	scst_pr_init(dev);
+	dev->virt_name = "wq-test";
+	dev->cl_ops = &scst_dlm_cl_ops;
+	test->priv = &remaining;
+	kunit_activate_static_stub(test, scst_dlm_create_wq, dlm_fail_workqueue);
+	dlm_assert_stub(test, scst_dlm_create_wq, dlm_fail_workqueue);
+	kunit_activate_static_stub(test, scst_dlm_read_nodeids, dlm_unexpected_join);
+	dlm_assert_stub(test, scst_dlm_read_nodeids, dlm_unexpected_join);
+	for (i = 1; i <= 3; i++) {
+		remaining = i;
+		KUNIT_EXPECT_EQ(test, dev->cl_ops->pr_init(dev, "test"), -ENOMEM);
+		KUNIT_EXPECT_EQ(test, remaining, 0);
+		KUNIT_EXPECT_NULL(test, dev->pr_dlm);
+		if (dev->pr_dlm)
+			dev->cl_ops->pr_cleanup(dev);
+	}
+	test->priv = NULL;
+}
+
 static int scst_dlm_read_nodeids_error(char **entries)
 {
 	struct kunit *test = kunit_get_current_test();
@@ -150,6 +307,50 @@ static int scst_dlm_read_nodeids_error(char **entries)
 	*entries = *error == -ENOMEM ? NULL : kzalloc(1, GFP_KERNEL);
 	KUNIT_EXPECT_TRUE(test, *error == -ENOMEM || *entries);
 	return *error;
+}
+
+static void scst_dlm_cleanup_without_lockspace(struct kunit *test)
+{
+	struct scst_dev_registrant *regs;
+	struct scst_device *dev;
+	struct scst_lksb lock;
+	int error = -EIO;
+	int i;
+
+	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	regs = kunit_kcalloc(test, 2, sizeof(*regs), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, regs);
+	scst_pr_init(dev);
+	dev->virt_name = "ua-cleanup-test";
+	for (i = 0; i < 2; i++)
+		list_add_tail(&regs[i].dev_registrants_list_entry, &dev->dev_registrants_list);
+
+	test->priv = &error;
+	kunit_activate_static_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
+	dlm_assert_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
+	KUNIT_ASSERT_EQ(test, scst_pr_set_cluster_mode(dev, true, "test"), 0);
+	KUNIT_EXPECT_NULL(test, dev->pr_dlm->ls);
+
+	dev->cl_ops->pr_write_lock(dev, &lock);
+	for (i = 0; i < 2; i++)
+		dev->cl_ops->pr_reg_queue_rem_ua(dev, &regs[i],
+						 SCST_LOAD_SENSE(scst_sense_reservation_released));
+	dev->cl_ops->pr_write_unlock(dev, &lock);
+	for (i = 0; i < 2; i++)
+		KUNIT_EXPECT_FALSE(test, list_empty(&regs[i].pending_rem_ua_list));
+
+	KUNIT_EXPECT_EQ(test, scst_pr_set_cluster_mode(dev, false, "test"), 0);
+	KUNIT_EXPECT_NULL(test, dev->pr_dlm);
+	scst_pr_write_lock(dev);
+	for (i = 0; i < 2; i++) {
+		KUNIT_EXPECT_TRUE(test, list_empty(&regs[i].pending_rem_ua_list));
+		/* Release any entries left behind on a regression. */
+		scst_dlm_clear_pending_uas(&regs[i]);
+	}
+	scst_pr_write_unlock(dev);
+	test->priv = NULL;
+	mutex_destroy(&dev->dev_pr_mutex);
 }
 
 static void scst_dlm_directory_error_preserves_membership(struct kunit *test)
@@ -164,6 +365,7 @@ static void scst_dlm_directory_error_preserves_membership(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, dlm);
 	mutex_init(&dlm->ls_mutex);
 	kunit_activate_static_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
+	dlm_assert_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
 	for (i = 0; i < ARRAY_SIZE(errors); i++) {
 		int ret;
 
@@ -349,7 +551,11 @@ static struct kunit_case scst_lib_cases[] = {
 	KUNIT_CASE(scst_sg_copy_and_compare),
 	KUNIT_CASE(scst_lun_unaligned_encoding),
 	KUNIT_CASE(scst_cdb_trace_bounds),
+	KUNIT_CASE(scst_pr_cleanup_late_update),
 #if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	KUNIT_CASE(scst_dlm_workqueue_failures),
+	KUNIT_CASE(scst_dlm_reread_after_peer_update),
+	KUNIT_CASE(scst_dlm_cleanup_without_lockspace),
 	KUNIT_CASE(scst_dlm_directory_error_preserves_membership),
 #endif
 	KUNIT_CASE(scst_port_id_boundaries),

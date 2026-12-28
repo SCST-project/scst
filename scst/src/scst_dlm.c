@@ -75,8 +75,10 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 							   dlm_lockspace_t *ls,
 							   const struct scst_dev_registrant *reg,
 							   int index);
+#ifndef SCST_KUNIT_ENABLED
 static void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 				 const char *name);
+#endif
 
 static inline void compile_time_size_checks(void)
 {
@@ -121,12 +123,13 @@ out:
  * @name:   DLM lock name. Only required for non-conversion requests.
  * @bast:   AST to be invoked in case this lock blocks another one.
  */
-static int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode,
-			      struct scst_lksb *lksb, int flags,
-			      const char *name, void (*bast)(void *, int))
+SCST_KUNIT_VISIBLE
+int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
+		       const char *name, void (*bast)(void *, int))
 {
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_dlm_lock_wait, ls, mode, lksb, flags, name, bast);
 	init_completion(&lksb->completion);
 	res = dlm_lock(ls, mode, &lksb->lksb, flags,
 		       (void *)name, name ? strlen(name) : 0, 0,
@@ -231,7 +234,8 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
 
-static void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
+SCST_KUNIT_VISIBLE
+void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
 {
 	struct scst_dlm_rem_ua *ua, *tmp;
 
@@ -858,12 +862,13 @@ static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
  * scst_dlm_force_unlock_and_drain() waits for the destroying CAST before
  * returning.
  */
-static void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb,
-				 const char *name)
+SCST_KUNIT_VISIBLE
+void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const char *name)
 {
 	unsigned long start;
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_dlm_remove_lock, ls, lksb, name);
 	if (!lksb->lksb.sb_lkid)
 		return;
 
@@ -1339,7 +1344,8 @@ static void scst_pre_join_work(struct work_struct *work)
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
 
-static void scst_pre_upd_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_pre_upd_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, pre_upd_work);
@@ -1532,7 +1538,8 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 }
 
 /* Tell other nodes to refresh their local state from the lock value blocks. */
-static void scst_reread_lvb_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_reread_lvb_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, reread_lvb_work);
@@ -1549,8 +1556,10 @@ static void scst_lvb_upd_work(struct work_struct *work)
 	scst_dlm_notify_peers(pr_dlm, false);
 }
 
-static struct workqueue_struct *scst_dlm_create_wq(const char *name, const char *suffix)
+SCST_KUNIT_VISIBLE
+struct workqueue_struct *scst_dlm_create_wq(const char *name, const char *suffix)
 {
+	SCST_KUNIT_REDIRECT(scst_dlm_create_wq, name, suffix);
 	return alloc_ordered_workqueue("%s_%s", WQ_MEM_RECLAIM, name, suffix);
 }
 
