@@ -573,6 +573,72 @@ SCST dev handlers can have the following common entries:
  - dump_prs - allows to dump persistent reservations information in the
    kernel log.
 
+ - force_pr_aptpl - set to 1 to treat the APTPL (Activate Persist
+   Through Power Loss) bit as set on successful REGISTER, REGISTER AND
+   IGNORE EXISTING KEY and REGISTER AND MOVE commands for this device.
+   The default (0) honors the initiator's bit. REPORT CAPABILITIES
+   reports the effective setting in PTPL_A.
+
+   Changing this attribute alone leaves the current state and PR files
+   untouched. Set it before initiators register. CLEAR and removal of
+   the last registration clear both PR files. While the policy is
+   enabled, pr_state remains readable but SCST refuses text imports
+   because they do not update the files. If a PR operation holds the
+   device lock, the policy write returns EBUSY. Retry when it finishes.
+
+   The policy and cluster_mode are mutually exclusive. With scstadmin,
+   use two separate -set_dev_attr calls. Disable the current option and
+   check its value in sysfs before enabling the other. Check both values
+   afterwards. A single call can apply attributes in either order and
+   exit successfully after a warning.
+
+   For active/passive failover, use the same policy on both nodes.
+   Share both the primary file named by pr_file_name and its .1 backup.
+   Sharing only the primary can restore an old reservation from the
+   peer's local backup. Use separate files in a shared directory.
+   Fence the old owner before giving the new owner access to the files.
+   The policy does not coordinate access between nodes.
+   SCST loads the default file at device creation. To use that path,
+   mount the shared /var/lib/scst/pr directory on the new owner before
+   creating the device with the same name.
+
+   For a custom pr_file_name, keep the device unexported until the path
+   is set. The automatic Copy Manager mapping counts as an export even
+   before the first external login. Disable auto_cm_assignment before
+   device creation or remove that mapping before changing the path.
+   Restore the mapping afterwards if you need EXTENDED COPY. Verify
+   pr_file_name and force_pr_aptpl in sysfs before exposing the LUN to
+   initiators.
+
+   Verify that SCST on the active owner can read and update both images
+   and create missing files. SCST syncs the parent directory after
+   removing each ordinary file. When a name is a symlink or block
+   device, SCST clears the image in place and leaves the name intact.
+
+   If the primary name is missing, SCST links the first image into
+   place after signing and syncing it. If the primary is a dangling
+   symlink and the backup is missing, SCST first links a synced empty
+   backup into place. Both operations require hard links. For regular
+   files, SCST also requires directory fsync on both resolved paths,
+   including when the initiator requests APTPL with forcing off.
+   If a directory sync fails, SCST retries it before overwriting
+   the other copy.
+   On filesystems without O_TMPFILE support, SCST creates a temporary
+   .scst-pr-* file exclusively in the destination directory. A crash
+   can leave this file behind. SCST ignores it during recovery.
+   If both names are dangling symlinks, resolving the backup target
+   requires Linux 4.9 or later.
+
+   A read-only directory can pass the setup checks. Neither a GOOD command status
+   nor PTPL_A confirms that SCST saved the registration. Monitor the
+   kernel log for
+   "Unable to save persistent information" and "Unable to clear PR file".
+
+   Configure the same explicit rel_tgt_id on both nodes for each port
+   that moves between them. SCST matches a returning registration by
+   both the relative target port ID and the initiator's TransportID.
+   Automatically assigned port IDs can depend on target enable order.
+
  - pr_state - allows to save and restore the complete Persistent
    Reservation state (registrants, active reservation, generation
    counter). A read returns the complete text snapshot or fails with
