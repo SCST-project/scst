@@ -707,6 +707,16 @@ out:
 }
 
 /* Called under scst_mutex */
+/* A signed, inactive version 1 header supersedes any stale records. */
+static const struct {
+	u64 sign;
+	u64 version;
+	u8 aptpl, is_set, type, scope;
+} __packed scst_pr_empty_header = {
+	.sign = SCST_PR_FILE_SIGN,
+	.version = SCST_PR_FILE_VERSION,
+};
+
 static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file_name)
 {
 	int res = 0, rc;
@@ -795,9 +805,21 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 	}
 	pos += sizeof(version);
 
+	if (!memcmp(buf, &scst_pr_empty_header, sizeof(scst_pr_empty_header))) {
+		file_size = data_size;
+	} else if (file_size <= data_size + 1) {
+		/* A short copy of an active header is not a CLEAR. */
+		res = -EINVAL;
+		goto out_close;
+	}
+
 	while (data_size + 1 < file_size) {
 		const u8 *tid;
 
+		if (file_size - data_size < 5) {
+			res = -EINVAL;
+			goto out_close;
+		}
 		data_size++;
 		tid = &buf[data_size];
 		data_size += scst_tid_size(tid);
@@ -892,6 +914,8 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 	}
 
 out_dump:
+	if (list_empty(&dev->dev_registrants_list))
+		dev->pr_type = TYPE_UNSPECIFIED;
 	scst_pr_dump_prs(dev, false);
 
 out:
@@ -907,6 +931,54 @@ static void scst_pr_remove_file(const char *name)
 		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
 }
 
+/* A failed unlink must not leave a restorable reservation behind. */
+static void scst_pr_clear_file(const char *name)
+{
+	const size_t size = sizeof(scst_pr_empty_header);
+	struct file *file;
+	loff_t pos = 0;
+	int res, rc;
+
+	res = scst_remove_file(name);
+	if (!res || res == -ENOENT)
+		return;
+
+	/* Only overwrite a surviving regular file. Never create a new copy. */
+	file = scst_filp_open(name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+	if (IS_ERR(file)) {
+		res = PTR_ERR(file);
+		if (res == -ENOENT)
+			return;
+		goto error;
+	}
+	res = -EINVAL;
+	if (!S_ISREG(file_inode(file)->i_mode))
+		goto close;
+
+	/* Publish the empty header before discarding the old records. */
+	res = kernel_write(file, &scst_pr_empty_header, size, &pos);
+	if (res != size) {
+		/*
+		 * A failed write may have left the active flags intact.
+		 * Preserve the signature and version of a valid file and
+		 * zero the remaining fields by extending it again.
+		 */
+		res = vfs_truncate(&file->f_path, offsetof(typeof(scst_pr_empty_header), aptpl));
+		if (res)
+			goto close;
+	}
+	res = vfs_truncate(&file->f_path, size);
+	rc = vfs_fsync(file, 0);
+	if (!res)
+		res = rc;
+close:
+	filp_close(file, NULL);
+	if (!res)
+		return;
+error:
+	PRINT_CRIT_ERROR("Unable to clear PR file '%s' - error %d", name, res);
+}
+
 static void scst_pr_remove_device_files(struct scst_device *dev)
 {
 	TRACE_ENTRY();
@@ -914,9 +986,9 @@ static void scst_pr_remove_device_files(struct scst_device *dev)
 	scst_assert_pr_mutex_held(dev);
 
 	if (dev->pr_file_name)
-		scst_pr_remove_file(dev->pr_file_name);
+		scst_pr_clear_file(dev->pr_file_name);
 	if (dev->pr_file_name1)
-		scst_pr_remove_file(dev->pr_file_name1);
+		scst_pr_clear_file(dev->pr_file_name1);
 
 	TRACE_EXIT();
 }
