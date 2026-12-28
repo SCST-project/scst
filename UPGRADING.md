@@ -34,6 +34,56 @@ Resolve any mismatch before upgrading. Changing `blocksize` on an
 existing LUN changes the byte offsets addressed by the initiator's
 logical block numbers.
 
+### SRPT initiator names
+
+For RDMA-CM connections, SRPT now uses the initiator's IP address as
+the session name. SCST 3.10 used the target's IP address, so initiators
+connecting to the same address shared a name.
+
+If you used the target IP in an `INITIATOR` entry as a workaround,
+list each intended initiator by its IP address instead. SCST matches
+the address as text. For IPv6, use all eight groups of four hex digits,
+for example `2001:0db8:0000:0000:0000:0000:0000:0001`. A compressed
+address can leave the initiator in the default group.
+
+On the upgraded target, compare each session's `initiator_name` in
+sysfs with the configured rule. See “Session names” in the
+[SRPT README](srpt/README). Before resuming application I/O, verify
+which LUNs each initiator can see, including initiators that should
+have no access.
+
+### Legacy iSCSI access rules
+
+If you use `/etc/initiators.allow` or `/etc/initiators.deny`, review
+both files before upgrading. The iSCSI daemon now matches address
+rules only within the peer's address family. IPv4 `/32` and IPv6 `/128`
+match single addresses. Use `0.0.0.0/0` to match all IPv4 addresses.
+With a nonzero network address, an IPv4 `/0` rule matches no peers.
+Malformed prefix lengths no longer match.
+
+Check discovery and login from both allowed and denied initiators
+for each address family in use.
+
+### Applying and saving configurations with scstadmin
+
+On a successful reload without `-force`, `scstadmin -config` now leaves
+an enabled target running if you omit its entire `TARGET` stanza or just
+its `enabled` attribute. To disable a target, set `enabled 0` explicitly
+and verify its state after reloading. Review all deletions before using
+`-force`.
+
+The SCST init script suppresses warnings from `scstadmin -config` for
+both `reload` and `force-reload`. If that command fails, `reload` returns
+an error. `force-reload` tries to restart SCST. Startup clears the
+configuration before applying the file again, so an omitted target
+can go offline.
+
+`scstadmin -write_config` now requires a regular output file owned by
+the effective user. It refuses to follow a symbolic link at the output
+filename and sets permissions to `0600` even for an existing file.
+Check the output path and ownership in your save scripts and verify
+that your backup service can still read the saved configuration.
+
 ### Virtual disk mode page backups
 
 #### Affected configurations
