@@ -1,3 +1,49 @@
+Summary of changes between versions 3.10 and 3.11
+------------------------------------------------
+- scst: Added async_lun_replace so cluster managers can defer cleanup of
+  old LUN mappings until all nodes have completed a coordinated replacement.
+  The default is still synchronous cleanup.
+- scst: Fixed races between LUN removal and session teardown. Fixed a hang
+  in PREEMPT AND ABORT when an abort could not be issued.
+- scst: Added the pr_state sysfs attribute to save and restore persistent
+  reservations and pr_dump_dir to dump dev_disk state on detach. Snapshots
+  that exceed one sysfs page are rejected to prevent silent truncation.
+- scst: Fixed the handling of short READ FULL STATUS buffers and recovery
+  from persistent reservation file backups.
+- scst_dlm: Directory read failures no longer discard cluster membership.
+- stpgd: Fixed scst_on_stpg to wait for queued ALUA state changes.
+- scst_vdisk: Added bind_alua_state support for vdisk_fileio. Fixed FUA
+  handling for asynchronous writes and explicit flushes with direct I/O.
+- scst_vdisk: Preserved transport errors reported by block devices and
+  checked the configured block size when opening the backing device.
+- iscsi-scstd: Initiator ACLs now match only within the peer address
+  family. Suspended logins return Service Unavailable.
+- isert-scst: Reserved send queue space before posting work requests and
+  fixed cleanup when only part of an RDMA request chain is posted.
+- qla2x00t-32gbit: Updated the driver from Linux v6.18 to v7.4 and
+  serialized target startup and shutdown.
+- srpt: Used the initiator IP address for RDMA-CM sessions.
+- fcst: Fixed stalled reads when SCST shortens the response.
+- scstadmin: Applying a partial configuration now leaves omitted targets
+  enabled unless -force is specified. Saved configurations are restricted
+  to the effective user.
+- Packaging: CI now builds RPMs for Rocky Linux and Oracle Linux UEK
+  and Debian packages for DKMS and user space on Ubuntu.
+- Testing: Added KUnit tests, Ginkgo tests in virtual machines and static
+  analysis with OSA-K.
+
+Before upgrading, see UPGRADING.md for the change to virtual disk mode
+page backups. For a disk named "disk", the backup is now "disk.1". SCST no
+longer reads "disk1" as a backup. If it is the only surviving copy, saved
+settings such as software write protection may be lost.
+
+Supported kernel builds are listed in ABT_KERNELS in nightly/conf/nightly.conf.
+* Upstream Linux v3.18.140 through v7.4, one build per series. The minimum
+  upstream version increased from v3.10 to v3.18.
+* RHEL / CentOS / Rocky Linux 7.5..7.9, 8.0..8.10, 9.0..9.9 and
+  10.0..10.3 kernels.
+* Oracle Linux UEK 4 through 8.
+
 Summary of changes between versions 3.9 and 3.10
 ------------------------------------------------
 - iscsi-scst: Added SHA256 and SHA3-256 support to CHAP, using AF_ALG and
