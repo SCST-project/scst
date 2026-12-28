@@ -559,6 +559,8 @@ void scst_dev_check_set_local_UA(struct scst_device *dev, const struct scst_cmd 
 #define SCST_SET_UA_FLAG_AT_HEAD	1
 #define SCST_SET_UA_FLAG_GLOBAL		2
 
+bool scst_check_set_UA_locked(struct scst_tgt_dev *tgt_dev, const u8 *sense, int sense_len,
+			      int flags);
 void scst_check_set_UA(struct scst_tgt_dev *tgt_dev, const u8 *sense, int sense_len,
 		       int flags);
 int scst_set_pending_UA(struct scst_cmd *cmd, u8 *buf, int *size);
