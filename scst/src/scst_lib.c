@@ -15749,8 +15749,11 @@ out_unlock:
 	TRACE_EXIT();
 }
 
-static struct dentry *scst_start_creating_path(const char *name, struct path *parent)
+SCST_KUNIT_VISIBLE
+struct dentry *scst_start_creating_path(const char *name, struct path *parent)
 {
+	SCST_KUNIT_REDIRECT(scst_start_creating_path, name, parent);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/* Resolve the name in the same context as scst_filp_open(). */
 	if (tsk_is_kthread(current)) {
@@ -15766,10 +15769,13 @@ static struct dentry *scst_start_creating_path(const char *name, struct path *pa
 #endif
 }
 
-static int scst_link_locked(const struct file *file, const struct path *parent, struct dentry *child)
+SCST_KUNIT_VISIBLE
+int scst_link_locked(const struct file *file, const struct path *parent, struct dentry *child)
 {
 	struct dentry *src = file->f_path.dentry;
 	struct inode *inode = parent->dentry->d_inode;
+
+	SCST_KUNIT_REDIRECT(scst_link_locked, file, parent, child);
 
 	/* 6521f8917082 (v5.12), abf08576afe3 (v6.3), f7a70a9fc136 (RHEL 9.6). */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
@@ -15783,8 +15789,11 @@ static int scst_link_locked(const struct file *file, const struct path *parent, 
 #endif
 }
 
-static void scst_end_creating_path(struct path *parent, struct dentry *child)
+SCST_KUNIT_VISIBLE
+void scst_end_creating_path(struct path *parent, struct dentry *child)
 {
+	SCST_KUNIT_REDIRECT(scst_end_creating_path, parent, child);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	end_creating_path(parent, child);
 #else

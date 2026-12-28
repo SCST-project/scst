@@ -806,7 +806,8 @@ static size_t scst_pr_image_size(const u8 *buf, size_t len)
 }
 
 /* O_TRUNC leaves the tail of a block device intact, including old keys. */
-static int scst_pr_finish_image_mode(struct file *file, loff_t pos, umode_t mode)
+SCST_KUNIT_VISIBLE
+int scst_pr_finish_image_mode(struct file *file, loff_t pos, umode_t mode)
 {
 	const u8 end = SCST_PR_RECORD_END;
 	loff_t size;
@@ -1028,13 +1029,16 @@ static void scst_pr_remove_file(const char *name)
 		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
 }
 
-static char *scst_pr_readlink(struct dentry *dentry)
+SCST_KUNIT_VISIBLE
+char *scst_pr_readlink(struct dentry *dentry)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
 	/* d60874cd58fc ("vfs: add vfs_get_link() helper") */
 	DEFINE_DELAYED_CALL(done);
 	const char *link;
 	char *target;
+
+	SCST_KUNIT_REDIRECT(scst_pr_readlink, dentry);
 
 	link = vfs_get_link(dentry, &done);
 	if (IS_ERR_OR_NULL(link))
@@ -1223,7 +1227,8 @@ static int scst_pr_prepare_create(const struct scst_device *dev, bool *stage_pri
 	return scst_pr_seed_backup(dev->pr_file_name1);
 }
 
-static int scst_pr_clear_image(struct file *file, umode_t mode)
+SCST_KUNIT_VISIBLE
+int scst_pr_clear_image(struct file *file, umode_t mode)
 {
 	const size_t size = sizeof(scst_pr_empty_header);
 	u64 header[2];
