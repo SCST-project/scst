@@ -9,6 +9,9 @@
 struct vdisk_cmd_params;
 struct scst_vdisk_dev;
 
+int vdev_save_mode_pages(const struct scst_vdisk_dev *virt_dev);
+int vdev_load_mode_pages(struct scst_vdisk_dev *virt_dev);
+
 struct bio *vdisk_alloc_bio(int nr_vecs, gfp_t gfp_mask, struct bio_set *bs);
 void vdisk_submit_bio(struct bio *bio);
 void blockio_exec_rw(struct vdisk_cmd_params *p, bool write, bool fua);

@@ -734,7 +734,8 @@ out_overflow:
 	goto out;
 }
 
-static int vdev_save_mode_pages(const struct scst_vdisk_dev *virt_dev)
+SCST_KUNIT_VISIBLE
+int vdev_save_mode_pages(const struct scst_vdisk_dev *virt_dev)
 {
 	int res, rc, offs;
 	u8 *buf;
@@ -889,7 +890,8 @@ out_too_many:
 	goto out;
 }
 
-static int vdev_load_mode_pages(struct scst_vdisk_dev *virt_dev)
+SCST_KUNIT_VISIBLE
+int vdev_load_mode_pages(struct scst_vdisk_dev *virt_dev)
 {
 	int res;
 	struct scst_device *dev = virt_dev->dev;
