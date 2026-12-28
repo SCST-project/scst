@@ -712,7 +712,6 @@ int scst_parse_descriptors(struct scst_cmd *cmd);
 enum scst_exec_res scst_cmp_wr_local(struct scst_cmd *cmd);
 
 int scst_pr_init(struct scst_device *dev);
-void scst_pr_cleanup(struct scst_device *dev);
 
 void scst_vfs_unlink_and_put(struct path *path);
 

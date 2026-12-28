@@ -231,6 +231,14 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
 
+static void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
+{
+	struct scst_dlm_rem_ua *ua, *tmp;
+
+	list_for_each_entry_safe(ua, tmp, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		scst_dlm_pr_reg_release_rem_ua(ua);
+}
+
 static void scst_dlm_clear_sent_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
 {
 	struct scst_dlm_rem_ua *ua, *tmp;
@@ -246,12 +254,7 @@ static void scst_dlm_pr_rm_reg_ls(dlm_lockspace_t *ls,
 				  bool include_rem_ua)
 {
 	if (include_rem_ua) {
-		struct scst_dlm_rem_ua *ua, *tmp;
-
-		/* Drop the items on the pending list */
-		list_for_each_entry_safe(ua, tmp, &reg->pending_rem_ua_list, rem_ua_list_entry) {
-			scst_dlm_pr_reg_release_rem_ua(ua);
-		}
+		scst_dlm_clear_pending_uas(reg);
 		reg->next_rem_ua_idx = 0;
 		scst_dlm_clear_sent_uas(ls, reg);
 	}
@@ -1675,6 +1678,14 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 			cancel_work_sync(&pr_dlm->reread_lvb_work);
 		}
 		release_lockspace(ls, pr_dlm->cl_dev_id);
+	} else {
+		struct scst_dev_registrant *reg;
+
+		/* PR commands can queue remote UAs even if the join failed. */
+		scst_pr_write_lock(dev);
+		list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry)
+			scst_dlm_clear_pending_uas(reg);
+		scst_pr_write_unlock(dev);
 	}
 	if (pr_dlm->upd_wq)
 		destroy_workqueue(pr_dlm->upd_wq);
