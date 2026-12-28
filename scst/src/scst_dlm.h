@@ -114,6 +114,9 @@ struct scst_pr_dlm_data {
 	bool post_join_armed;
 	/* Cleanup takes over the last notification. */
 	bool reread_pending;
+	/* Last complete PR snapshot, protected by ls_mutex. */
+	bool import_pending;
+	__be64 pr_revision;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and

@@ -672,6 +672,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 	int i, res = -ENOMEM;
 	u32 nr_registrants;
 	u8 *reg_lvb_content = NULL;
+	bool incomplete = false;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 
@@ -777,6 +778,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 			PRINT_ERROR("pr_add_registrant %s.%s failed\n",
 				    dev->virt_name, reg_name);
 			scst_dlm_remove_lock(ls, &reg_lksb[i], reg_name);
+			incomplete = true;
 			scst_dlm_schedule_ua_retry(pr_dlm);
 			continue;
 		}
@@ -814,6 +816,9 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 	res = 0;
 
 out:
+	pr_dlm->import_pending = res < 0 || incomplete;
+	if (!pr_dlm->import_pending)
+		pr_dlm->pr_revision = lvb->pr_revision;
 	vfree(reg_lksb);
 	return res;
 
@@ -985,6 +990,7 @@ static void scst_dlm_write_table(struct scst_device *dev, dlm_lockspace_t *ls)
 	}
 	lvb->nr_registrants = cpu_to_be32(nr_registrants);
 	lvb->pr_revision = cpu_to_be64(be64_to_cpu(lvb->pr_revision) + 1);
+	pr_dlm->pr_revision = lvb->pr_revision;
 }
 
 /*
@@ -1590,6 +1596,44 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
 	return dev->pr_is_set;
 }
 
+enum scst_dlm_command {
+	SCST_DLM_PR_OUT,
+	SCST_DLM_SPC2,
+	SCST_DLM_RETRY_RELEASE,
+};
+
+/*
+ * A missed PRE can hide a full PR update or an SPC-2 change that leaves
+ * pr_revision intact. Even a successful import can race the initial
+ * checks for registrations in RESERVE and for an owner in PR OUT.
+ */
+static int scst_dlm_check_command(struct scst_device *dev, enum scst_dlm_command command)
+{
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
+	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
+	bool allowed;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	/* A deferred release validates the original owner and generation itself. */
+	if (command == SCST_DLM_RETRY_RELEASE)
+		return 0;
+	if (pr_dlm->import_pending || (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) ||
+	    lvb->version != SCST_PR_LVB_VERSION || pr_dlm->pr_revision != lvb->pr_revision)
+		return -EAGAIN;
+
+	/* Only the early CRH check may allow RESERVE with registered keys. */
+	if (command == SCST_DLM_SPC2)
+		return lvb->nr_registrants ? -EBUSY : 0;
+	if (lvb->reserved_by_nodeid)
+		return -EAGAIN;
+
+	spin_lock_bh(&dev->dev_lock);
+	allowed = !dev->reserved_by && !pr_dlm->reserved_by_nodeid &&
+		  pr_dlm->res_generation == be32_to_cpu(lvb->res_generation);
+	spin_unlock_bh(&dev->dev_lock);
+	return allowed ? 0 : -EAGAIN;
+}
+
 /*
  * DLM assigns an ID before it grants PR_LOCK. In particular a LUN reset
  * can time out while the holder is waiting for the task management thread
@@ -1597,10 +1641,11 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
  * Record the owner only once both locks have been granted.
  */
 static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_lksb,
-				  bool notify)
+				  enum scst_dlm_command command)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = get_lockspace(dev);
+	bool notify = command == SCST_DLM_PR_OUT;
 	int res;
 
 	memset(pr_lksb, 0, sizeof(*pr_lksb));
@@ -1618,6 +1663,13 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 	}
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
+	if (res >= 0) {
+		res = scst_dlm_check_command(dev, command);
+		if (res < 0)
+			scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+		if (res == -EAGAIN)
+			scst_dlm_schedule_ua_retry(pr_dlm);
+	}
 	if (res < 0) {
 		if (notify)
 			scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
@@ -1631,12 +1683,7 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 static void scst_dlm_pr_write_lock(struct scst_device *dev,
 				   struct scst_lksb *pr_lksb)
 {
-	scst_dlm_lock_command(dev, pr_lksb, true);
-	/*
-	 * Note: invoking scst_copy_from_dlm(dev) here is not necessary
-	 * because that function is already invoked after joining the
-	 * lockspace and from inside post_bast().
-	 */
+	scst_dlm_lock_command(dev, pr_lksb, SCST_DLM_PR_OUT);
 	scst_pr_write_lock(dev);
 }
 
@@ -1671,12 +1718,10 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 	__acquires(&dev->dev_lock)
 {
 	WARN_ON_ONCE(in_hardirq() || irqs_disabled());
-	scst_dlm_lock_command(dev, pr_lksb, false);
+	scst_dlm_lock_command(dev, pr_lksb, SCST_DLM_SPC2);
 	spin_lock_bh(&dev->dev_lock);
 	dev->pr_dlm->res_locked = !!pr_lksb->pr_dlm;
-	if (pr_lksb->pr_dlm &&
-	    !(dev->pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
-	    ((const struct pr_lvb *)dev->pr_dlm->lvb)->version == SCST_PR_LVB_VERSION) {
+	if (pr_lksb->pr_dlm) {
 		struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
 		const struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 		u32 holder = be32_to_cpu(lvb->reserved_by_nodeid);
@@ -1719,8 +1764,9 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 		return;
 	}
 
+	/* SPC-2 commands must not write back stale registrations either. */
 	if (update_lvb)
-		scst_copy_to_dlm(dev, ls);
+		scst_copy_res_to_dlm(dev, lvb);
 	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	if (update_lvb) {
 		scst_pr_toggle_update(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
@@ -1780,7 +1826,7 @@ static void scst_dlm_release_work(struct work_struct *work)
 						      release_work.work);
 	struct scst_lksb pr_lksb;
 
-	scst_dlm_lock_command(pr_dlm->dev, &pr_lksb, false);
+	scst_dlm_lock_command(pr_dlm->dev, &pr_lksb, SCST_DLM_RETRY_RELEASE);
 	if (pr_lksb.pr_dlm) {
 		bool done = scst_dlm_finish_release(pr_dlm);
 
@@ -1881,10 +1927,13 @@ static void scst_dlm_prepare_post(struct scst_pr_dlm_data *pr_dlm, struct scst_l
 	if (ls) {
 		scst_dlm_convert_notify(ls, DLM_LOCK_EX, post, scst_dlm_post_bast);
 		scst_dlm_convert_notify(ls, DLM_LOCK_NL, pre, scst_dlm_pre_bast);
-		if (post == &pr_dlm->post_upd_lksb)
+		if (post == &pr_dlm->post_upd_lksb) {
+			/* POST may never arrive, even for an update without a new generation. */
+			pr_dlm->import_pending = true;
 			pr_dlm->post_armed = true;
-		else
+		} else {
 			pr_dlm->post_join_armed = true;
+		}
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
@@ -1998,6 +2047,8 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 	if (!ls)
 		goto unlock_ls;
 	scst_dlm_convert_notify(ls, DLM_LOCK_EX, &pr_dlm->pre_upd_lksb, scst_dlm_pre_bast);
+	/* Only a complete import can make the local table writable again. */
+	pr_dlm->import_pending = true;
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
