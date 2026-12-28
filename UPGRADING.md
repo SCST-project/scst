@@ -84,6 +84,78 @@ filename and sets permissions to `0600` even for an existing file.
 Check the output path and ownership in your save scripts and verify
 that your backup service can still read the saved configuration.
 
+### Persistent reservation files
+
+SCST still uses version 1 of the persistent reservation (PR) file
+format and the `.1` backup suffix. No conversion is needed. SCST now
+rejects incomplete records and may load an older state from the backup.
+If a backup fails, SCST leaves the primary file unchanged. **PR OUT
+can succeed even if saving the state fails.**
+
+If you rely on persistent registrations across restarts, stop changes
+to the PR state before shutdown. For devices using `cluster_mode`, follow
+the [DLM startup and shutdown instructions](scst/README.dlm).
+
+Record the following before shutdown and compare it after restart.
+The same key can move to a different holder. With a Registrants Only
+reservation, even registrants with the holder flag clear can write.
+
+- Use PR IN `READ RESERVATION` to check whether a reservation exists
+  and record its key, type and scope.
+- Use PR IN `READ FULL STATUS` to record each registration's key,
+  TransportID, relative target port ID and holder flag. On both reads,
+  verify that the bytes received after the 8-byte header cover the
+  entire reported additional length. If the response is short, retry
+  with a larger allocation. SCST 3.10 can omit the last descriptor
+  even when it fits exactly.
+- On each node, record each target name and its `rel_tgt_id` in sysfs.
+  Automatically assigned IDs can change with startup order. Preserve
+  the IDs explicitly in the configuration and verify the mapping after
+  restart.
+- List each device's active mappings across all targets and transports
+  on each node. In each session's sysfs directory, look for `lunN`
+  directories. For example, if you see `lun2`, follow `luns/2/device` to
+  identify the SCST device. Record the session name, LUN number,
+  TransportID and the target's `rel_tgt_id` for each mapping.
+- For [SRPT over RDMA-CM](#srpt-initiator-names), also record each
+  initiator port's IP address. The SRP TransportID uses the initiator
+  port ID from the SRP login.
+- If you use the default SAS TransportID for `scst_local`, read it
+  from the session's binary `transport_id` attribute in sysfs. It uses
+  only the low eight bits of the session counter shared by all
+  `scst_local` targets, so creation order matters and IDs can repeat.
+- Before shutdown and again after restart, count the active mappings
+  of the same SCST device that match each (TransportID, `rel_tgt_id`)
+  pair in `READ FULL STATUS`. Count each LUN in a session separately.
+  Also count each SRPT channel separately, even if the port IDs are
+  identical. Compare iSCSI TransportID strings case-insensitively.
+  If either ID contains only the initiator name, compare just the names.
+- If more than one mapping matches a registration, keep application
+  I/O stopped. SCST assigns the restored registration to the first
+  match. If the order changes, write access can move to another LUN
+  even when `READ FULL STATUS` is unchanged.
+- After restart, match sessions by name on each target where names
+  are stable, as with configured `scst_local` sessions. For SRPT over
+  RDMA-CM, match each expected initiator port to its new session name
+  using the initiator IP address you recorded.
+- Verify that each initiator session still maps the same LUN numbers
+  to the same SCST devices. Check manually assigned `copy_manager`
+  LUNs the same way.
+- For automatically assigned LUNs in `copy_manager_sess`
+  (`auto_cm_assignment=1` by default), verify that the same set of SCST
+  devices is present. Internal LUN numbers can change if the devices
+  register in a different order.
+- For every session, verify that its TransportID and the target's
+  `rel_tgt_id` match your records.
+  Look up both live IDs together in each device's `READ FULL STATUS`.
+  Check each registrant's key and holder flag against your records.
+  Verify that previously unregistered mappings still have no registration.
+
+Before upgrading, back up the file named by `pr_file_name` and its
+`.1` backup if present. Verify that SCST can write both paths. After
+restarting, check the kernel log for PR file errors. Keep application
+I/O stopped until the checks above pass.
+
 ### Virtual disk mode page backups
 
 #### Affected configurations
