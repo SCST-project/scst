@@ -47,6 +47,7 @@ scst-kunit-scst_vdisk := \
 	kunit/vdisk/suites/scst_vdisk_capacity_test.o \
 	kunit/vdisk/suites/scst_vdisk_flush_test.o \
 	kunit/vdisk/suites/scst_vdisk_io_test.o \
+	kunit/vdisk/suites/scst_vdisk_mode_pages_test.o \
 	kunit/vdisk/suites/scst_vdisk_protocol_test.o \
 	kunit/vdisk/suites/scst_vdisk_sync_test.o \
 	kunit/vdisk/suites/scst_vdisk_sysfs_test.o
