@@ -4502,6 +4502,8 @@ int scst_tgt_dev_sysfs_create(struct scst_tgt_dev *tgt_dev)
 {
 	int res = 0;
 
+	SCST_KUNIT_REDIRECT(scst_tgt_dev_sysfs_create, tgt_dev);
+
 	TRACE_ENTRY();
 
 	res = kobject_init_and_add(&tgt_dev->tgt_dev_kobj, &scst_tgt_dev_ktype,

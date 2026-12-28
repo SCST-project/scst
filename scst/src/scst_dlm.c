@@ -560,8 +560,8 @@ static void scst_dlm_keep_uas(struct scst_dev_registrant *reg, struct list_head 
  * Returns -EINVAL if and only if an invalid lock value block has been
  * encountered.
  */
-static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
-			      bool *modified_lvb)
+SCST_KUNIT_VISIBLE
+int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
@@ -864,7 +864,8 @@ failed:
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
  */
-static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+SCST_KUNIT_VISIBLE
+void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;

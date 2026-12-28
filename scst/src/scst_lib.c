@@ -5498,6 +5498,8 @@ int scst_tgt_dev_setup_threads(struct scst_tgt_dev *tgt_dev)
 	struct scst_device *dev = tgt_dev->dev;
 	struct scst_async_io_context_keeper *aic_keeper;
 
+	SCST_KUNIT_REDIRECT(scst_tgt_dev_setup_threads, tgt_dev);
+
 	TRACE_ENTRY();
 
 	tgt_dev->thread_index = -1;

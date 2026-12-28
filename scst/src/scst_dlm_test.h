@@ -12,6 +12,8 @@ struct workqueue_struct *scst_dlm_create_wq(const char *name, const char *suffix
 int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
 		       const char *name, void (*bast)(void *, int));
 void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const char *name);
+int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb);
+void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls);
 void scst_pre_upd_work(struct work_struct *work);
 void scst_reread_lvb_work(struct work_struct *work);
 
