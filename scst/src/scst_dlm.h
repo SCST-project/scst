@@ -36,10 +36,10 @@
 #define PR_PRE_UPDATE_LOCK	"pr_pre_%d"
 #define PR_POST_UPDATE_LOCK	"pr_post_%d"
 #define PR_REG_LOCK		"pr_reg_%02d"
-#define PR_REG_UA_LOCK		"pr_reg_%02d_ua_%02d"
+#define PR_REG_UA_LOCK		"pr_ua_%016llx_%04x"
 
-/* Version 2 identifies successive SPC-2 reservations by the same node. */
-#define SCST_PR_LVB_VERSION	2
+/* Version 3 names UA locks by registration lifetime instead of slot. */
+#define SCST_PR_LVB_VERSION	3
 
 /*
  * Data members needed for managing PR data via the DLM.
@@ -149,6 +149,9 @@ struct scst_pr_dlm_data {
  *                  reservation. Zero if no SPC-2 reservation is held.
  * @res_generation: Incremented on each new SPC-2 reservation, even when
  *                  the same node acquires it again.
+ * @last_reg_id:    Last registration ID assigned under PR_DATA_LOCK.
+ * @pr_revision:    Incremented on each full PR publication, including
+ *                  RESERVE and RELEASE, which leave pr_generation unchanged.
  */
 struct pr_lvb {
 	__be32	nr_registrants;
@@ -161,6 +164,8 @@ struct pr_lvb {
 	u8      reserved[3];
 	__be32  reserved_by_nodeid;
 	__be32	res_generation;
+	__be64	last_reg_id;
+	__be64	pr_revision;
 };
 
 /**
@@ -170,10 +175,11 @@ struct pr_lvb {
  * @version:	version of this structure
  * @is_holder:	whether or not holding the reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
- * @registered_by_nodeid: Corosync node ID of the node holding that
- *		made the registration.
+ * @registered_by_nodeid: Corosync node ID of the UA recipient, initially
+ *		the node that created the registration.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
- * @pad:	Ensure this struct is a multiple of 8 bytes
+ * @pad:	Align the registration ID.
+ * @reg_id:	Stable across key changes and slot compaction.
  */
 struct pr_reg_lvb {
 	__be64	key;
@@ -184,6 +190,7 @@ struct pr_reg_lvb {
 	__be32  registered_by_nodeid;
 	__be16	next_rem_ua_idx;
 	u8	pad[2];
+	__be64	reg_id;
 };
 
 /**

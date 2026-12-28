@@ -94,9 +94,9 @@ static void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 static inline void compile_time_size_checks(void)
 {
 	BUILD_BUG_ON(sizeof(struct pr_lvb) > PR_DLM_LVB_LEN);
-	BUILD_BUG_ON(sizeof(struct pr_lvb) != 24);
+	BUILD_BUG_ON(sizeof(struct pr_lvb) != 40);
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) > PR_DLM_LVB_LEN);
-	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) != 248);
+	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) != 256);
 }
 
 static void scst_dlm_ast(void *astarg)
@@ -423,7 +423,8 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	reg->lksb.lksb.sb_lvbptr = (void *)reg->lvb;
 	reg->lksb.lksb.sb_lkid = 0;
 	reg->dlm_idx = -1;
-	reg->registered_by_nodeid = -1;
+	memset(reg->lvb, 0, sizeof(reg->lvb));
+	reg->registered_by_nodeid = U32_MAX;
 	INIT_LIST_HEAD(&reg->pending_rem_ua_list);
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
@@ -514,6 +515,13 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 	return modified_lvb;
 }
 
+static u64 scst_dlm_reg_id(const struct scst_dev_registrant *reg)
+{
+	const struct pr_reg_lvb *lvb = (const void *)reg->lvb;
+
+	return be64_to_cpu(lvb->reg_id);
+}
+
 /*
  * Update local PR and registrant information from the content of the DLM LVB's.
  * Caller must hold PR_DATA_LOCK in PW mode.
@@ -565,11 +573,11 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			PRINT_WARNING("%s.%s has an invalid lock value block",
 				      dev->virt_name, reg_name);
 			goto cancel;
-		} else if (reg_lvb->version != 1) {
+		} else if (reg_lvb->version != SCST_PR_LVB_VERSION || !reg_lvb->reg_id) {
 			res = -EPROTONOSUPPORT;
-			PRINT_ERROR("%s.%s.version = %d instead of 1",
-				    dev->virt_name, reg_name,
-				    reg_lvb->version);
+			PRINT_ERROR("%s.%s: bad registration version %d or ID %llu",
+				    dev->virt_name, reg_name, reg_lvb->version,
+				    be64_to_cpu(reg_lvb->reg_id));
 			goto cancel;
 		}
 	}
@@ -605,18 +613,24 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			       reg_lvb->tid, scst_tid_size(reg_lvb->tid), 1);
 #endif
 		reg = scst_pr_find_reg(dev, reg_lvb->tid, rel_tgt_id);
-		if (reg && reg->key != reg_lvb->key) {
-			scst_pr_remove_registrant(dev, reg);
-			reg = NULL;
-		}
-		if (!reg)
+		if (reg) {
+			bool new_id = scst_dlm_reg_id(reg) != be64_to_cpu(reg_lvb->reg_id);
+
+			/*
+			 * Removing the last nexus would clear an ALL REGISTRANTS
+			 * reservation on rejoin. Keep the nexus and discard its
+			 * remote UAs only when the registration ID changes.
+			 */
+			scst_dlm_pr_rm_reg_ls(ls, reg, new_id);
+		} else {
 			reg = scst_pr_add_registrant(dev, reg_lvb->tid,
 						     rel_tgt_id, reg_lvb->key,
 						     false);
+		}
 		if (reg) {
-			scst_dlm_pr_rm_reg_ls(ls, reg, false);
 			reg->lksb.lksb.sb_lkid = reg_lksb[i].lksb.sb_lkid;
 			reg->dlm_idx = i;
+			reg->key = reg_lvb->key;
 			reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
 			reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
@@ -721,10 +735,11 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 }
 
 /*
- * Update PR and registrant information in the DLM LVB's. Caller must hold
- * PR_DATA_LOCK in PW mode.
+ * PR_DATA_LOCK and all attached slots are already in PW. A moved
+ * registration keeps the tail read from its source, never the tail
+ * left by the previous occupant of its destination.
  */
-static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+static void scst_dlm_write_table(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
@@ -735,10 +750,9 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	u32 nr_registrants, tid_size;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
+	lockdep_assert_pr_write_lock_held(dev);
 
 	scst_copy_res_to_dlm(dev, lvb);
-
-	scst_pr_write_lock(dev);
 
 	nr_registrants = scst_pr_num_regs(dev);
 	lvb->version = SCST_PR_LVB_VERSION;
@@ -750,32 +764,38 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
-		if (reg->dlm_idx >= nr_registrants)
+		if (reg->dlm_idx >= 0 && reg->dlm_idx >= nr_registrants)
 			scst_dlm_pr_rm_reg_ls(ls, reg, false);
 		if (reg->dlm_idx < 0) {
 			int i = scst_get_available_dlm_idx(dev);
 
 			snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
 			scst_dlm_lock_retry(ls, DLM_LOCK_NL, &reg->lksb, 0, reg_name);
+			scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb, DLM_LKF_CONVERT,
+					    reg_name);
 			reg->dlm_idx = i;
-			reg->registered_by_nodeid = pr_dlm->local_nodeid;
-			reg->next_rem_ua_idx = 0;
 		}
 	}
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
+		u64 id = scst_dlm_reg_id(reg);
+
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, reg->dlm_idx);
-		scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb,
-				    DLM_LKF_VALBLK | DLM_LKF_CONVERT, reg_name);
-		reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
+		reg_lvb = (void *)reg->lvb;
+		if (!id) {
+			id = be64_to_cpu(lvb->last_reg_id) + 1;
+			lvb->last_reg_id = cpu_to_be64(id);
+		}
 		memset(reg->lvb, 0, sizeof(reg->lvb));
+		reg_lvb->reg_id = cpu_to_be64(id);
 		reg_lvb->key = reg->key;
 		reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
-		reg_lvb->version = 1;
+		reg_lvb->version = SCST_PR_LVB_VERSION;
 		reg_lvb->is_holder = dev->pr_holder == reg;
+		if (reg->registered_by_nodeid == U32_MAX)
+			reg->registered_by_nodeid = pr_dlm->local_nodeid;
 		reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
-		reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 		tid_size = scst_tid_size(reg->transport_id);
 /* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
 #if 0
@@ -825,7 +845,34 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
 	lvb->nr_registrants = cpu_to_be32(nr_registrants);
+	lvb->pr_revision = cpu_to_be64(be64_to_cpu(lvb->pr_revision) + 1);
+}
 
+/*
+ * Initial publication and peer repair can rebuild invalid slots. Keep
+ * the local ID and refresh the tail only for a matching registration.
+ */
+static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+{
+	struct scst_dev_registrant *reg;
+
+	lockdep_assert_held(&dev->pr_dlm->ls_mutex);
+	scst_pr_write_lock(dev);
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		struct pr_reg_lvb *lvb = (void *)reg->lvb;
+		__be64 id = lvb->reg_id;
+		char name[32];
+
+		if (reg->dlm_idx < 0)
+			continue;
+		snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+		scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb,
+				    DLM_LKF_VALBLK | DLM_LKF_CONVERT, name);
+		if (!(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) && lvb->reg_id == id)
+			reg->next_rem_ua_idx = be16_to_cpu(lvb->next_rem_ua_idx);
+		lvb->reg_id = id;
+	}
+	scst_dlm_write_table(dev, ls);
 	scst_pr_write_unlock(dev);
 }
 
@@ -2214,7 +2261,7 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 
 	TRACE_ENTRY();
 
-	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx,
+	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, scst_dlm_reg_id(reg),
 		 reg->next_rem_ua_idx);
 
 	/* Always create a new lock. */
@@ -2281,7 +2328,7 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 		return NULL;
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
-	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx, index);
+	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, scst_dlm_reg_id(reg), index);
 
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 				 DLM_LKF_VALBLK, reg_ua_name, NULL);
