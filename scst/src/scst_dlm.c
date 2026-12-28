@@ -651,9 +651,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			*modified_lvb = true;
 		}
 
-		scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_name,
-				   NULL);
+		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
 
 	/* Remove all registrants not found in any DLM LVB */
@@ -826,9 +824,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			 */
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 
-			scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
-					   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-					   reg_name, NULL);
+			scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 		} else {
 			PRINT_ERROR("Failed to lock %s.%s", dev->virt_name,
 				    reg_name);
@@ -1364,9 +1360,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 		goto release_lockspace;
 	}
 
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 
 	if (res == -EINVAL)
 		scst_trigger_lvb_update(pr_dlm, ls);
@@ -1476,9 +1470,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 		return;
 
 	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_unlock_temp(pr_dlm, ls, pr_lksb, PR_LOCK);
@@ -1547,9 +1539,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 
 	if (update_lvb)
 		scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	if (update_lvb) {
 		scst_pr_toggle_update(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
@@ -1784,9 +1774,7 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 			   PR_DATA_LOCK);
 
 	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 
 unlock_pr:
 	scst_dlm_convert_notify(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb, scst_dlm_post_bast);
@@ -1840,12 +1828,10 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 		PRINT_WARNING("%s.%s has an invalid lock value block",
 			      dev->virt_name, PR_DATA_LOCK);
 		res = -EINVAL;
-		goto unlock_pr;
+	} else {
+		res = scst_copy_from_dlm(dev, ls, &modified_lvb);
 	}
-	res = scst_copy_from_dlm(dev, ls, &modified_lvb);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, modified_lvb);
 
 unlock_pr:
 	scst_dlm_convert_notify(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
