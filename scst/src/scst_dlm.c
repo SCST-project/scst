@@ -47,6 +47,7 @@ struct scst_dlm_rem_ua {
 	int key;
 	int asc;
 	int ascq;
+	u16 index;
 
 	struct scst_lksb lksb;
 	char lvb[PR_DLM_LVB_LEN];
@@ -77,10 +78,8 @@ static void scst_dlm_post_bast(void *bastarg, int mode);
 static struct scst_dlm_rem_ua *scst_dlm_alloc_rem_ua(void);
 static void scst_dlm_free_rem_ua(struct scst_dlm_rem_ua *ua);
 static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua);
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
-					dlm_lockspace_t *ls,
-					struct scst_dev_registrant *reg,
-					struct scst_dlm_rem_ua *ua);
+static int scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
+				       struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua);
 static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *ua);
 static int scst_dlm_read_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
 				const struct scst_dev_registrant *reg, int index,
@@ -623,6 +622,33 @@ out:
 }
 
 /*
+ * Both copy paths hold the registration in PW mode. In particular a
+ * retry can publish after importing the current key, slot and tail.
+ * Stop on the first failure so later entries cannot overtake it.
+ */
+static bool scst_dlm_publish_pending(struct scst_device *dev, dlm_lockspace_t *ls,
+				     struct scst_dev_registrant *reg)
+{
+	struct scst_dlm_rem_ua *ua, *tmp;
+	bool published = false;
+
+	if (!reg->next_rem_ua_idx)
+		scst_dlm_clear_sent_uas(ls, reg);
+
+	list_for_each_entry_safe(ua, tmp, &reg->pending_rem_ua_list, rem_ua_list_entry) {
+		int ret = scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
+
+		if (ret < 0) {
+			if (ret != -EPROTONOSUPPORT)
+				scst_dlm_schedule_ua_retry(dev->pr_dlm);
+			break;
+		}
+		published = true;
+	}
+	return published;
+}
+
+/*
  * A transient failure after the first entry must not expose a prefix to
  * the initiator. The next attempt starts at the beginning of the queue.
  */
@@ -791,6 +817,12 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 			continue;
 		}
 
+		if (scst_dlm_publish_pending(dev, ls, reg)) {
+			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
+			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
+			*modified_lvb = true;
+		}
+
 		/*
 		 * An ALL_TG_PT registration can still name its creator if
 		 * the session logged in after the last write. Only the node
@@ -804,10 +836,9 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 			reg_lvb->next_rem_ua_idx = 0;
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
 			*modified_lvb = true;
+			scst_dlm_clear_sent_uas(ls, reg);
 		}
 
-		if (!reg->next_rem_ua_idx)
-			scst_dlm_clear_sent_uas(ls, reg);
 		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
 
@@ -888,7 +919,6 @@ static void scst_dlm_write_table(struct scst_device *dev, dlm_lockspace_t *ls)
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	struct pr_reg_lvb *reg_lvb;
 	struct scst_dev_registrant *reg;
-	struct scst_dlm_rem_ua *ua;
 	char reg_name[32];
 	u32 nr_registrants, tid_size;
 
@@ -965,35 +995,7 @@ static void scst_dlm_write_table(struct scst_device *dev, dlm_lockspace_t *ls)
 			tid_size = sizeof(reg_lvb->tid);
 		memcpy(reg_lvb->tid, reg->transport_id, tid_size);
 
-		/*
-		 * If the destination has consumed all the UAs, then
-		 * remove any that we sent and recorded.
-		 */
-		if (reg->next_rem_ua_idx == 0)
-			scst_dlm_clear_sent_uas(ls, reg);
-
-		/*
-		 * Do we have UA's to deliver for this registrant?
-		 *
-		 * If so, generate a lock and keep a record of it.
-		 */
-		while (!list_empty(&reg->pending_rem_ua_list)) {
-			ua = list_first_entry(&reg->pending_rem_ua_list,
-					      struct scst_dlm_rem_ua, rem_ua_list_entry);
-
-			list_del_init(&ua->rem_ua_list_entry);
-
-			/*
-			 * Create new lock, add the entry to sent_rem_ua_list and increment
-			 * next_rem_ua_idx.
-			 */
-			scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
-		}
-
-		/*
-		 * We may have just increased next_rem_ua_idx in the above loop
-		 * (scst_dlm_pr_reg_send_rem_ua)
-		 */
+		scst_dlm_publish_pending(dev, ls, reg);
 		reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 
 		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
@@ -2559,6 +2561,10 @@ static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 	TRACE_ENTRY();
 	lockdep_assert_pr_write_lock_held(dev);
 
+	list_for_each_entry(ua, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		if (ua->key == key && ua->asc == asc && ua->ascq == ascq)
+			return;
+
 	ua = scst_dlm_alloc_rem_ua();
 	if (!ua) {
 		PRINT_ERROR("Unable to allocate unit attention for dlm registrant");
@@ -2590,51 +2596,80 @@ static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua)
 }
 
 /*
- * scst_dlm_pr_reg_send_rem_ua - send a unit attention to the registrant on a remote node
- *
- * This will create a lock containing the necessary UA information, increment next_rem_ua_idx and
- * add the struct scst_dlm_rem_ua to the registrant's sent_rem_ua_list.
+ * Match the local UA queue's duplicate suppression. PR_DATA_LOCK serializes
+ * publishers, including those on other nodes. Inspect the shared entries
+ * since our sent list only describes locks we own. Leave failed sends on
+ * the pending list for the next update.
  */
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
-					struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua)
+static int scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
+				       struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua)
 {
+	struct dlm_ua_lvb *value = (void *)ua->lvb;
+	struct scst_dlm_rem_ua *sent, *tmp;
+	u16 index = reg->next_rem_ua_idx;
 	char reg_ua_name[32];
-	struct dlm_ua_lvb *ua_lvb;
+	int i, ret;
 
-	TRACE_ENTRY();
-
-	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, scst_dlm_reg_id(reg),
-		 reg->next_rem_ua_idx);
-
-	/* Always create a new lock. */
-	if (scst_dlm_lock_wait(ls, DLM_LOCK_NL, &ua->lksb, 0, reg_ua_name, NULL) < 0) {
-		PRINT_ERROR("Failed to lock (NL) %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
+	for (i = 0; i < reg->next_rem_ua_idx; i++) {
+		ret = scst_dlm_read_rem_ua(dev, ls, reg, i, ua);
+		if (ret < 0)
+			goto failed;
+		if (ret && value->key == ua->key && value->asc == ua->asc &&
+		    value->ascq == ua->ascq) {
+			/* Keep a local grant even if the first sender leaves. */
+			list_for_each_entry(sent, &reg->sent_rem_ua_list, rem_ua_list_entry) {
+				if (sent->index != i)
+					continue;
+				scst_dlm_rm_rem_ua_ls(ls, ua);
+				scst_dlm_pr_reg_release_rem_ua(ua);
+				return 0;
+			}
+			snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK,
+				 scst_dlm_reg_id(reg), i);
+			scst_dlm_downgrade(ls, &ua->lksb, reg_ua_name, false);
+			index = i;
+			goto retain;
+		}
+		scst_dlm_rm_rem_ua_ls(ls, ua);
+		/* Check for duplicates beyond the first gap. */
+		if (!ret && index == reg->next_rem_ua_idx)
+			index = i;
 	}
+	if (index == U16_MAX)
+		return -ENOSPC;
 
-	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
-			       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
-			       reg_ua_name, NULL) < 0) {
-		PRINT_ERROR("Failed to lock %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
-	}
-
-	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
+	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, scst_dlm_reg_id(reg), index);
+	ret = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb, DLM_LKF_VALBLK, reg_ua_name, NULL);
+	if (ret < 0)
+		goto failed;
 
 	memset(ua->lvb, 0, sizeof(ua->lvb));
-	ua_lvb->version = 1;
-	ua_lvb->key = ua->key;
-	ua_lvb->asc = ua->asc;
-	ua_lvb->ascq = ua->ascq;
+	value->version = 1;
+	value->key = ua->key;
+	value->asc = ua->asc;
+	value->ascq = ua->ascq;
+	ret = scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
+				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_ua_name, NULL);
+	if (ret < 0)
+		goto failed;
 
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-			   reg_ua_name, NULL);
-	reg->next_rem_ua_idx++;
-	list_add_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
+retain:
+	/* A re-used index can still have a local lock from a previous batch. */
+	list_for_each_entry_safe(sent, tmp, &reg->sent_rem_ua_list, rem_ua_list_entry) {
+		if (sent->index != index)
+			continue;
+		scst_dlm_rm_rem_ua_ls(ls, sent);
+		scst_dlm_pr_reg_release_rem_ua(sent);
+	}
+	ua->index = index;
+	if (index == reg->next_rem_ua_idx)
+		reg->next_rem_ua_idx++;
+	list_move_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
+	return 0;
 
-out:
-	TRACE_EXIT();
+failed:
+	scst_dlm_rm_rem_ua_ls(ls, ua);
+	return ret;
 }
 
 /*
