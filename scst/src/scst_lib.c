@@ -15753,9 +15753,12 @@ out_unlock:
 
 /* Abstract vfs_unlink() for different kernel versions (as possible) */
 
-static int scst_unlink_and_put(struct path *path)
+SCST_KUNIT_VISIBLE
+int scst_unlink_and_put(struct path *path)
 {
 	int res;
+
+	SCST_KUNIT_REDIRECT(scst_unlink_and_put, path);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
 	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
