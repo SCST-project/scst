@@ -30,6 +30,7 @@ package builds. Other versions may work, but compatibility is not guaranteed.
 ## Documentation
 
 - [Building and installing SCST](INSTALL.md).
+- [Upgrading SCST](UPGRADING.md).
 - Build options: [Clang](README.clang),
   [cross-compilation](README.cross-compilation), and
   [kernel module signing](README.module-signing).
