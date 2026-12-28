@@ -20,6 +20,11 @@ generation and source inventory use the requested or current source directory.
 Module Makefiles invoke `sign-modules` from the directory containing modules.
 Consult each script's argument handling before invoking it.
 
+Run `scripts/release/update-version MAJOR MINOR PATCH [SUFFIX]` to update the
+component versions and release dates. The script uses today's date by default.
+To prepare a release in advance, set `SCST_RELEASE_DATE` to the planned date
+in `YYYY-MM-DD` format.
+
 `kernel/run-regression-tests` prepares kernel trees and runs compatibility
 builds. The maintained
 kernel matrix is `ABT_KERNELS` in `nightly/conf/nightly.conf`; the CI subset is
