@@ -225,3 +225,80 @@ unchanged page even with SP set. For example, on a fileio disk with
 `write_through=1` and `nv_cache=0`, requesting WCE=0 can leave the saved
 WCE bit set. Check both values with MODE SENSE. If the saved value is
 still wrong, restore the verified file offline.
+
+### DLM cluster activation
+
+On SCST 3.10, enabling `cluster_mode` could succeed even if the node
+failed to join the DLM lockspace. SCST 3.11 completes the join and
+imports any repaired reservation state before activation succeeds.
+
+Review the [cluster startup order](scst/README.dlm) before upgrading.
+With target ports disabled, verify cluster membership and DLM readiness.
+
+Before applying a saved `scstadmin` configuration on any node, edit
+the startup file to keep both cluster mode and target ports disabled.
+
+- Set `cluster_mode 0` for every shared device, including pass-through
+  disks handled by `scst_disk`. For a custom `pr_file_name`, leave the
+  device's LUN mappings out of the startup file, including any
+  `copy_manager` LUNs.
+- Before creating a virtual disk with a custom PR path, set the
+  `scst` module parameter `auto_cm_assignment=0`. By default the copy
+  manager can map the disk before `scstadmin` sets the path. Its
+  internal session makes the path change fail with `EBUSY` even with
+  target ports disabled.
+- For iSCSI, set `enabled 0` in the `TARGET_DRIVER iscsi` block and
+  in each `TARGET` block. Otherwise `scstadmin` can reopen the ports
+  as soon as it finishes mapping LUNs.
+
+On virtual disks, `add_device` can start the lockspace during creation.
+After attaching a pass-through disk, `scstadmin` can apply
+`cluster_mode` before `pr_file_name`. In either case, early activation
+prevents the path change and can seed a new lockspace without any
+registrations if the default PR files are missing.
+
+Set any custom `pr_file_name` before mapping the device. Verify the
+path and loaded reservation state before restoring mappings or enabling
+cluster mode. Disabling automatic copy manager assignment affects all
+devices. Manually restore and verify the
+`copy_manager` LUNs needed for EXTENDED COPY on each affected device
+before resuming I/O.
+
+Compare the identifier for each shared device across all nodes.
+For `scst_vdisk`, check `t10_dev_id`. For `scst_disk`, check the SCSI
+Unit Serial Number from VPD page `0x80` on every path.
+
+Before enabling `cluster_mode` on any node, compute each lockspace
+name by adding `scst-` to the front of the identifier and keeping
+only the first 31 bytes (26 bytes after the prefix). Check that
+different devices have distinct names across the cluster. A collision
+can make a node import another device's empty registration list and
+delete its own PR files even with target ports disabled.
+
+Before starting a new lockspace, compare `pr_state` across nodes and
+choose the node with the intended registrations and reservation.
+The entire `pr_state` snapshot must fit in one memory page. If a read
+returns `EOVERFLOW`, keep `cluster_mode` and target ports disabled until
+you independently verify the first node's complete state against the
+PR IN records you saved before shutdown. See
+[Persistent reservation files](#persistent-reservation-files).
+Check that each encoded TransportID fits the 228-byte DLM limit.
+
+If registrations must survive a restart, also verify that this node
+loaded the expected state from its PR files with APTPL set. Even
+identical `pr_state` snapshots can hide a difference in persistence
+because the text format neither reports nor restores APTPL.
+
+Enable `cluster_mode` on the chosen node first. Wait for `cluster_mode=1`
+there before enabling it elsewhere for that device. SCST logs
+`Created DLM lockspace` before requesting `PR_LOCK`. If nodes start
+together, a node with an empty list or APTPL clear can acquire the lock
+first and cause the other nodes to clear their PR files.
+
+If the join fails, `cluster_mode` stays disabled. Keep target ports
+disabled, correct the cause of the failure and retry activation.
+Before enabling target ports, verify `cluster_mode=1` and confirm that
+the lockspace name in each node's kernel log matches the name you
+computed for that device. Only then restore the intended target and
+driver `enabled` settings without reapplying the startup file that
+disables cluster mode.
