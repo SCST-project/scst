@@ -75,8 +75,8 @@ static inline u32 blk_mq_unique_tag(struct request *rq)
 static unsigned long scst_local_trace_flag = SCST_LOCAL_DEFAULT_LOG_FLAGS;
 #endif
 
-#define SCST_LOCAL_VERSION "3.11.0-pre"
-static const char *scst_local_version_date = "20110901";
+#define SCST_LOCAL_VERSION "3.11.0"
+static const char *scst_local_version_date = "20261229";
 
 /* Some statistics */
 static atomic_t num_aborts = ATOMIC_INIT(0);

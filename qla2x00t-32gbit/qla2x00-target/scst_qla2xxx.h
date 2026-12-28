@@ -26,7 +26,7 @@ struct qla_tgt;
 /* Driver version number */
 #define Q2T_VERSION(a, b, c, d)	(((a) << 030) + ((b) << 020) + (c) << 010 + (d))
 #define Q2T_VERSION_CODE	Q2T_VERSION(3, 11, 0, 0)
-#define Q2T_VERSION_STRING	"3.11.0-pre"
+#define Q2T_VERSION_STRING	"3.11.0"
 
 #define SQA_DEFAULT_TAGS 2048
 

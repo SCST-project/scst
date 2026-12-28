@@ -50,7 +50,7 @@
 #define SCST_VERSION(a, b, c, d)	(((a) << 24) + ((b) << 16) + ((c) << 8) + (d))
 #define SCST_VERSION_CODE		SCST_VERSION(3, 11, 0, 0)
 
-#define SCST_VERSION_NAME		"3.11.0-pre"
+#define SCST_VERSION_NAME		"3.11.0"
 #define SCST_VERSION_STRING_SUFFIX
 /*
  * Adjacent string fragments form the version literal; parentheses would prevent

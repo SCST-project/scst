@@ -65,8 +65,8 @@
  * fragment; the separate literal suffix is part of that tooling contract.
  */
 /* checkpatch-suppress STRING_FRAGMENTS ; See the contract above. */
-#define DRV_VERSION		"3.11.0-pre" "#" __stringify(OFED_FLAVOR)
-#define DRV_RELDATE		"29 December 2025"
+#define DRV_VERSION		"3.11.0" "#" __stringify(OFED_FLAVOR)
+#define DRV_RELDATE		"29 December 2026"
 #if defined(CONFIG_SCST_DEBUG) || defined(CONFIG_SCST_TRACING)
 /* Flags to be used in SCST debug tracing statements. */
 #define DEFAULT_SRPT_TRACE_FLAGS (TRACE_OUT_OF_MEM | TRACE_MINOR \

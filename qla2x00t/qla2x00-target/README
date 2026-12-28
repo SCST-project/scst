@@ -1,7 +1,7 @@
 Target driver for QLogic Fibre Channel adapters
 ================================================
 
-Version 3.11.0-pre, 29 December 2025
+Version 3.11.0, 29 December 2026
 ----------------------------
 
 This is the legacy target driver for the QLogic Fibre Channel adapters

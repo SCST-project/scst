@@ -620,8 +620,8 @@ MODULE_IMPORT_NS(SCST_NAMESPACE);
  * fragment; the separate literal suffix is part of that tooling contract.
  */
 /* checkpatch-suppress STRING_FRAGMENTS ; See the contract above. */
-#define DRV_VERSION		"3.11.0-pre" "#" __stringify(OFED_FLAVOR)
-#define DRV_RELDATE		"29 December 2025"
+#define DRV_VERSION		"3.11.0" "#" __stringify(OFED_FLAVOR)
+#define DRV_RELDATE		"29 December 2026"
 MODULE_DESCRIPTION("iSER target transport driver v" DRV_VERSION " (" DRV_RELDATE ")");
 module_init(isert_init_module);
 module_exit(isert_cleanup_module);
