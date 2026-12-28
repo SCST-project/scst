@@ -14,4 +14,4 @@
  *  GNU General Public License for more details.
  */
 
-#define ISCSI_VERSION_STRING	"3.11.0-pre"
+#define ISCSI_VERSION_STRING	"3.11.0"

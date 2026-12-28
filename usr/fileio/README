@@ -1,7 +1,7 @@
 User space FILEIO handler
 =========================
 
-Version 3.11.0-pre, 29 December 2025
+Version 3.11.0, 29 December 2026
 ------------------------------------
 
 fileio_tgt is a user-space disk handler that demonstrates and exercises the
