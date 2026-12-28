@@ -437,6 +437,7 @@ struct scst_dev_registrant *scst_pr_create_registrant(const u8 *tid, u16 rel_tgt
 
 void scst_pr_free_registrant(const struct scst_dev_registrant *reg)
 {
+	SCST_KUNIT_REDIRECT(scst_pr_free_registrant, reg);
 	kfree(reg->transport_id);
 	kfree(reg);
 }

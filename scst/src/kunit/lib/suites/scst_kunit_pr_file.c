@@ -8,6 +8,8 @@
 #include "../../../scst_priv.h"
 #include "../../../scst_pres.h"
 #include "../../../scst_lib_test.h"
+#include "../../../scst_dlm.h"
+#include "../../../scst_dlm_test.h"
 
 struct pr_file_fixture {
 	struct scst_device dev;
@@ -22,6 +24,7 @@ struct pr_file_fixture {
 	int backup_error;
 	unsigned int primary_writes;
 	unsigned int backup_writes;
+	unsigned int backup_reads;
 	const struct file_operations *backup_ops;
 };
 
@@ -46,7 +49,8 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 {
 	struct pr_file_fixture *f = kunit_get_current_test()->priv;
 
-	if (name == f->dev.pr_file_name) {
+	/* The mode check opens the new primary before swapping the paths. */
+	if (strcmp(name, f->dev.pr_file_name1)) {
 		if (flags & O_TRUNC) {
 			f->primary_writes++;
 			if (f->primary_error)
@@ -64,6 +68,8 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 		f->backup_writes++;
 		if (f->backup_error)
 			return ERR_PTR(f->backup_error);
+	} else if ((flags & O_ACCMODE) == O_RDONLY) {
+		f->backup_reads++;
 	}
 	return get_file(f->backup);
 }
@@ -359,13 +365,11 @@ static struct scst_dev_registrant *pr_file_fail_second(struct scst_device *dev, 
 	return scst_pr_add_registrant(dev, tid, rel_tgt_id, key, false);
 }
 
-static void pr_file_partial_switch(struct kunit *test)
+static void pr_file_prepare_switch(struct kunit *test, const u8 *tid)
 {
 	struct pr_file_fixture *f = test->priv;
 	struct scst_device *dev = &f->dev;
 	struct scst_dev_registrant *reg = pr_file_register(test);
-	char *primary = dev->pr_file_name, *backup = dev->pr_file_name1;
-	const u8 tid[TID_COMMON_SIZE] = {};
 	int res;
 
 	KUNIT_ASSERT_NOT_NULL(test, reg);
@@ -390,23 +394,89 @@ static void pr_file_partial_switch(struct kunit *test)
 	reg = dev->pr_holder;
 	KUNIT_ASSERT_NOT_NULL(test, reg);
 	KUNIT_ASSERT_EQ(test, be64_to_cpu(reg->key), 1ULL);
+}
 
+static void pr_file_expect_rollback(struct kunit *test, struct scst_dev_registrant *reg,
+				    const char *primary, const char *backup)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name, primary);
+	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name1, backup);
+	KUNIT_EXPECT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
+	KUNIT_EXPECT_PTR_EQ(test, dev->dev_registrants_list.next, &reg->dev_registrants_list_entry);
+	KUNIT_ASSERT_PTR_EQ(test, dev->pr_holder, reg);
+	KUNIT_EXPECT_TRUE(test, dev->pr_is_set);
+	KUNIT_EXPECT_EQ(test, dev->pr_type, TYPE_WRITE_EXCLUSIVE);
+	KUNIT_EXPECT_TRUE(test, dev->pr_aptpl);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+}
+
+static void pr_file_partial_switch(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	const char *primary = dev->pr_file_name, *backup = dev->pr_file_name1;
+	const u8 tid[TID_COMMON_SIZE] = {};
+	struct scst_dev_registrant *reg;
+	int res;
+
+	pr_file_prepare_switch(test, tid);
+	reg = dev->pr_holder;
 	kunit_activate_static_stub(test, scst_pr_load_registrant, pr_file_fail_second);
 	mutex_lock(&dev->dev_pr_mutex);
 	res = scst_pr_set_file_name(dev, "/new");
 	mutex_unlock(&dev->dev_pr_mutex);
 	KUNIT_EXPECT_EQ(test, f->load_attempts, 2U);
 	KUNIT_ASSERT_EQ(test, res, -ENOMEM);
-	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name, primary);
-	KUNIT_EXPECT_PTR_EQ(test, dev->pr_file_name1, backup);
-	KUNIT_EXPECT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
-	KUNIT_EXPECT_PTR_EQ(test, dev->dev_registrants_list.next, &reg->dev_registrants_list_entry);
-	KUNIT_EXPECT_PTR_EQ(test, dev->pr_holder, reg);
-	KUNIT_EXPECT_TRUE(test, dev->pr_is_set);
-	KUNIT_EXPECT_EQ(test, dev->pr_type, TYPE_WRITE_EXCLUSIVE);
-	KUNIT_EXPECT_TRUE(test, dev->pr_aptpl);
-	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+	pr_file_expect_rollback(test, reg, primary, backup);
 }
+
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+static int pr_file_no_nodes(char **entries)
+{
+	*entries = NULL;
+	return -ENOENT;
+}
+
+static void pr_file_oversized_dlm_tid(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	const char *primary = dev->pr_file_name, *backup = dev->pr_file_name1;
+	struct scst_dev_registrant *holder;
+	u8 tid[232] = {};
+	int res;
+
+	/* Only the second record in the new primary exceeds the DLM slot. */
+	tid[0] = 0x40 | SCSI_TRANSPORTID_PROTOCOLID_ISCSI;
+	put_unaligned_be16(sizeof(tid) - 4, tid + 2);
+	memset(tid + 4, 'a', 220);
+	memcpy(tid + 224, ",i,0x1", 7);
+	pr_file_prepare_switch(test, tid);
+	KUNIT_ASSERT_EQ(test, f->backup_reads, 1U);
+	holder = dev->pr_holder;
+
+	/* Enable DLM without joining a real lockspace. */
+	kunit_activate_static_stub(test, scst_dlm_read_nodeids, pr_file_no_nodes);
+	KUNIT_ASSERT_PTR_EQ(test, kunit_hooks.get_static_stub_address(test, scst_dlm_read_nodeids),
+			    &pr_file_no_nodes);
+	KUNIT_ASSERT_EQ(test, scst_pr_set_cluster_mode(dev, true, "test"), 0);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_dlm);
+	KUNIT_ASSERT_NULL(test, dev->pr_dlm->ls);
+
+	mutex_lock(&dev->dev_pr_mutex);
+	/* The readable backup now has a stale key. */
+	holder->key = cpu_to_be64(3);
+	res = scst_pr_set_file_name(dev, "/new");
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->backup_reads, 1U);
+	KUNIT_ASSERT_EQ(test, res, -E2BIG);
+	pr_file_expect_rollback(test, holder, primary, backup);
+	KUNIT_EXPECT_EQ(test, be64_to_cpu(holder->key), 3ULL);
+}
+#endif
 
 static void pr_file_fixed_capacity(struct kunit *test)
 {
@@ -678,6 +748,9 @@ static struct kunit_case pr_file_cases[] = {
 	KUNIT_CASE(pr_file_transient_read),
 	KUNIT_CASE(pr_file_failed_switch),
 	KUNIT_CASE(pr_file_partial_switch),
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	KUNIT_CASE(pr_file_oversized_dlm_tid),
+#endif
 	KUNIT_CASE(pr_file_fixed_capacity),
 	KUNIT_CASE(pr_file_empty_pair),
 	KUNIT_CASE(pr_file_empty_primary),
