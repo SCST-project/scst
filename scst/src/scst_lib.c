@@ -5833,6 +5833,7 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 	mutex_unlock(&sess->tgt_dev_list_mutex);
 
 	scst_tg_init_tgt_dev(tgt_dev);
+	scst_dlm_tgt_dev_linked(tgt_dev);
 
 	*out_tgt_dev = tgt_dev;
 

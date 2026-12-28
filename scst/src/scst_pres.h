@@ -110,6 +110,12 @@ struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, con
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
 
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+void scst_dlm_tgt_dev_linked(struct scst_tgt_dev *tgt_dev);
+#else
+static inline void scst_dlm_tgt_dev_linked(struct scst_tgt_dev *tgt_dev) {}
+#endif
+
 int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev);
 void scst_pr_clear_tgt_dev(struct scst_tgt_dev *tgt_dev);
 
