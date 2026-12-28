@@ -1268,9 +1268,6 @@ static void scst_unregister_device(struct scsi_device *scsidp)
 	if (dev->handler->pre_unregister)
 		dev->handler->pre_unregister(dev);
 
-	/* For forwarding sources (see also tgt_forward_src). */
-	scst_pr_clear_dev(dev);
-
 	scst_dg_dev_remove_by_dev(dev);
 
 	scst_dev_del_all_luns(dev);
@@ -1290,6 +1287,7 @@ static void scst_unregister_device(struct scsi_device *scsidp)
 
 	mutex_lock(&scst_mutex);
 	scst_assign_dev_handler(dev, &scst_null_devtype);
+	scst_pr_clear_dev(dev);
 	mutex_unlock(&scst_mutex);
 
 	scst_dev_sysfs_del(dev);
@@ -1545,8 +1543,6 @@ void scst_unregister_virtual_device(int id,
 	if (dev->handler->pre_unregister)
 		dev->handler->pre_unregister(dev);
 
-	scst_pr_clear_dev(dev);
-
 	scst_dg_dev_remove_by_dev(dev);
 
 	scst_dev_del_all_luns(dev);
@@ -1568,6 +1564,7 @@ void scst_unregister_virtual_device(int id,
 
 	mutex_lock(&scst_mutex);
 	scst_assign_dev_handler(dev, &scst_null_devtype);
+	scst_pr_clear_dev(dev);
 	mutex_unlock(&scst_mutex);
 
 	scst_dev_sysfs_del(dev);

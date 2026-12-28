@@ -4371,8 +4371,6 @@ void scst_free_device(struct scst_device *dev)
 
 	scst_deinit_threads(&dev->dev_cmd_threads);
 
-	scst_pr_cleanup(dev);
-
 	lockdep_unregister_key(&dev->dev_lock_key);
 
 	kfree(dev->virt_name);

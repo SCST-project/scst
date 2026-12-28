@@ -1275,12 +1275,6 @@ int scst_pr_init(struct scst_device *dev)
 	return 0;
 }
 
-/* Free the resources allocated by scst_pr_init().  */
-void scst_pr_cleanup(struct scst_device *dev)
-{
-	dev->cl_ops->pr_cleanup(dev);
-}
-
 /* Caller must hold scst_mutex and activity must be suspended. */
 /* DLM configurations update the device's cluster operations and registrations. */
 /* cppcheck-suppress-begin constParameterCallback symbolName=dev */
@@ -1346,12 +1340,22 @@ int scst_pr_init_dev(struct scst_device *dev)
 	return res;
 }
 
-/* Called under scst_mutex */
+/* Called under scst_mutex with no handler attached or commands in flight. */
 void scst_pr_clear_dev(struct scst_device *dev)
 {
 	TRACE_ENTRY();
 
+	/*
+	 * A peer update can still import registrations and sync the PR file
+	 * while cluster cleanup waits for PR_LOCK. Drain the workers before
+	 * freeing either. The lockspace no longer owns any registrant locks.
+	 */
+	dev->cl_ops->pr_cleanup(dev);
+	dev->cl_ops = &scst_no_dlm_cl_ops;
+
+	scst_pr_write_lock(dev);
 	scst_pr_remove_registrants(dev);
+	scst_pr_write_unlock(dev);
 
 	kfree(dev->pr_file_name);
 	kfree(dev->pr_file_name1);
