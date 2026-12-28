@@ -13745,6 +13745,13 @@ out:
 	return res;
 }
 
+SCST_KUNIT_VISIBLE
+struct scst_tgt_dev_UA *scst_alloc_ua_entry(void)
+{
+	SCST_KUNIT_REDIRECT(scst_alloc_ua_entry);
+	return mempool_alloc(scst_ua_mempool, GFP_ATOMIC);
+}
+
 /*
  * Called under tgt_dev_lock and BH off, except when guaranteed that
  * there's only one user of tgt_dev.
@@ -13756,7 +13763,7 @@ static bool scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
 
 	TRACE_ENTRY();
 
-	UA_entry = mempool_alloc(scst_ua_mempool, GFP_ATOMIC);
+	UA_entry = scst_alloc_ua_entry();
 	if (!UA_entry) {
 		PRINT_CRIT_ERROR("UNIT ATTENTION memory allocation failed. The UNIT ATTENTION on some sessions will be missed");
 		PRINT_BUFFER("Lost UA", sense, sense_len);
