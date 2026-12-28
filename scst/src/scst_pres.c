@@ -390,12 +390,12 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 	struct scst_tgt_dev *t;
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
+	if (WARN_ON_ONCE(!dev || !transport_id))
+		return NULL;
+
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
-
-	sBUG_ON(!dev);
-	sBUG_ON(!transport_id);
 
 	TRACE_PR("Registering %s/%d (dev %s)",
 		 debug_transport_id_to_initiator_name(transport_id), rel_tgt_id, dev->virt_name);
