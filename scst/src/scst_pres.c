@@ -55,6 +55,7 @@
 #include "scst_test.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 #include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
@@ -192,14 +193,16 @@ out_error:
 void scst_pr_set_holder(struct scst_device *dev, struct scst_dev_registrant *holder, u8 scope,
 			u8 type)
 {
+	bool all_reg = scst_pr_is_all_reg(type);
+
 	scst_assert_pr_mutex_held(dev);
 
 	dev->pr_is_set = 1;
 	dev->pr_scope = scope;
 	dev->pr_type = type;
-	if (dev->pr_type != TYPE_EXCLUSIVE_ACCESS_ALL_REG &&
-	    dev->pr_type != TYPE_WRITE_EXCLUSIVE_ALL_REG)
-		dev->pr_holder = holder;
+	dev->pr_holder = all_reg ? NULL : holder;
+	if (dev->pr_dlm)
+		dev->pr_dlm->reserve_issuer = NULL;
 }
 
 /* Must be called under dev_pr_mutex */
@@ -364,6 +367,8 @@ static void scst_pr_clear_reservation(struct scst_device *dev)
 	dev->pr_type = TYPE_UNSPECIFIED;
 
 	dev->pr_holder = NULL;
+	if (dev->pr_dlm)
+		dev->pr_dlm->reserve_issuer = NULL;
 
 	TRACE_EXIT();
 }
@@ -2067,8 +2072,8 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 		 debug_transport_id_to_initiator_name(transport_id_move),
 		 rel_tgt_id_move, reg_move, reg_move->tgt_dev, be64_to_cpu(action_key), unreg);
 
-	/* Move the holder */
-	scst_pr_set_holder(dev, reg_move, dev->pr_scope, dev->pr_type);
+	/* The destination did not issue RESERVE. Keep the original issuer. */
+	dev->pr_holder = reg_move;
 
 	if (unreg)
 		scst_pr_remove_registrant(dev, reg);
@@ -2134,6 +2139,8 @@ void scst_pr_reserve(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 
 	if (!dev->pr_is_set) {
 		scst_pr_set_holder(dev, reg, scope, type);
+		if (dev->pr_dlm)
+			dev->pr_dlm->reserve_issuer = reg;
 	} else {
 		if (!scst_pr_is_holder(dev, reg)) {
 			/*
@@ -3078,6 +3085,8 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	if (pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG || pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG) {
 		if (!nr_regs || nr_holders != nr_regs)
 			goto invalid;
+		/* The saved state identifies all holders but not the issuer. */
+		holder_reg = NULL;
 	} else if (nr_holders != (pr_type ? 1 : 0)) {
 		goto invalid;
 	}

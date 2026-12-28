@@ -112,6 +112,9 @@ struct scst_pr_dlm_data {
 	/* PR_DATA_LOCK LVB. */
 	u8  lvb[PR_DLM_LVB_LEN];
 
+	/* Nexus that acquired the reservation with RESERVE. Protected by dev_pr_mutex. */
+	struct scst_dev_registrant *reserve_issuer;
+
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
 };
@@ -127,6 +130,7 @@ struct scst_pr_dlm_data {
  * @pr_aptpl:	    persistent reservation APTPL
  * @reserved_by_nodeid: Corosync node ID of the node holding an SPC-2
  *                  reservation. Zero if no SPC-2 reservation is held.
+ * @reserve_issuer: One-based RESERVE issuer slot, zero if unknown or acquired by PREEMPT.
  */
 struct pr_lvb {
 	__be32	nr_registrants;
@@ -138,6 +142,7 @@ struct pr_lvb {
 	u8	pr_aptpl;
 	u8      reserved[3];
 	__be32  reserved_by_nodeid;
+	__be32	reserve_issuer;
 };
 
 /**
@@ -145,7 +150,7 @@ struct pr_lvb {
  * @key:	reservation key
  * @rel_tgt_id:	relative target id
  * @version:	version of this structure
- * @is_holder:	whether or not holding the reservation
+ * @is_holder:	sole holder of a single-holder reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
  * @registered_by_nodeid: Corosync node ID of the node holding that
  *		made the registration.

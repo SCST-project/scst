@@ -55,6 +55,11 @@
 /* Persistent reservation SCOPE field */
 #define SCOPE_LU				0x00
 
+static inline bool scst_pr_is_all_reg(u8 type)
+{
+	return type == TYPE_EXCLUSIVE_ACCESS_ALL_REG || type == TYPE_WRITE_EXCLUSIVE_ALL_REG;
+}
+
 static inline bool scst_pr_type_valid(u8 type)
 {
 	switch (type) {

@@ -66,7 +66,7 @@ static void scst_dlm_post_ast(void *astarg);
 static struct scst_dlm_rem_ua *scst_dlm_alloc_rem_ua(void);
 static void scst_dlm_free_rem_ua(struct scst_dlm_rem_ua *ua);
 static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua);
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
+static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
 					dlm_lockspace_t *ls,
 					struct scst_dev_registrant *reg,
 					struct scst_dlm_rem_ua *ua);
@@ -83,7 +83,7 @@ static void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb,
 static inline void compile_time_size_checks(void)
 {
 	BUILD_BUG_ON(sizeof(struct pr_lvb) > PR_DLM_LVB_LEN);
-	BUILD_BUG_ON(sizeof(struct pr_lvb) != 20);
+	BUILD_BUG_ON(sizeof(struct pr_lvb) != 24);
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) > PR_DLM_LVB_LEN);
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) != 248);
 }
@@ -243,6 +243,15 @@ void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
 		scst_dlm_pr_reg_release_rem_ua(ua);
 }
 
+static void scst_dlm_drop_retry(struct scst_dev_registrant *reg, int key, int asc, int ascq)
+{
+	struct scst_dlm_rem_ua *ua, *next;
+
+	list_for_each_entry_safe(ua, next, &reg->pending_rem_ua_list, rem_ua_list_entry)
+		if (ua->key == key && ua->asc == asc && ua->ascq == ascq)
+			scst_dlm_pr_reg_release_rem_ua(ua);
+}
+
 static void scst_dlm_clear_sent_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
 {
 	struct scst_dlm_rem_ua *ua, *tmp;
@@ -274,6 +283,8 @@ static void scst_dlm_pr_rm_reg(struct scst_device *dev,
 			       struct scst_dev_registrant *reg)
 {
 	lockdep_assert_pr_write_lock_held(dev);
+	if (dev->pr_dlm->reserve_issuer == reg)
+		dev->pr_dlm->reserve_issuer = NULL;
 	scst_dlm_pr_rm_reg_ls(dev->pr_dlm->ls, reg, true);
 }
 
@@ -317,6 +328,17 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 	spin_unlock_bh(&dev->dev_lock);
 
 	return modified_lvb;
+}
+
+static struct scst_dlm_rem_ua *scst_dlm_find_ua(const struct list_head *head,
+						int key, int asc, int ascq)
+{
+	struct scst_dlm_rem_ua *ua;
+
+	list_for_each_entry(ua, head, rem_ua_list_entry)
+		if (ua->key == key && ua->asc == asc && ua->ascq == ascq)
+			return ua;
+	return NULL;
 }
 
 /*
@@ -389,6 +411,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 	dev->pr_type = lvb->pr_type;
 	dev->pr_scope = lvb->pr_scope;
 	dev->pr_holder = NULL;
+	pr_dlm->reserve_issuer = NULL;
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry)
@@ -423,12 +446,6 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 			reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
 			reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
-			if (reg_lvb->is_holder) {
-				if (dev->pr_is_set)
-					scst_pr_clear_holder(dev);
-				scst_pr_set_holder(dev, reg, lvb->pr_scope,
-						   lvb->pr_type);
-			}
 		} else {
 			char reg_name[32];
 
@@ -437,6 +454,14 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 				    dev->virt_name, reg_name);
 			scst_dlm_remove_lock(ls, &reg_lksb[i], reg_name);
 			continue;
+		}
+
+		/* REGISTER AND MOVE can make a nexus the holder without a RESERVE. */
+		if (lvb->pr_is_set && !scst_pr_is_all_reg(lvb->pr_type) && reg_lvb->is_holder)
+			dev->pr_holder = reg;
+		if (lvb->pr_is_set && be32_to_cpu(lvb->reserve_issuer) == i + 1) {
+			pr_dlm->reserve_issuer = reg;
+			scst_dlm_drop_retry(reg, SCST_LOAD_SENSE(scst_sense_reservation_released));
 		}
 
 		/* Does the registrant have UAs that need to be delivered here? */
@@ -537,7 +562,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	struct pr_reg_lvb *reg_lvb;
 	struct scst_dev_registrant *reg;
-	struct scst_dlm_rem_ua *ua;
+	struct scst_dlm_rem_ua *ua, *next;
 	char reg_name[32];
 	u32 nr_registrants, tid_size;
 
@@ -574,10 +599,17 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 		}
 	}
 
+	/*
+	 * Publish the RESERVE issuer with the reservation after slot assignment.
+	 * A stale per-slot flag must not cancel an unrelated release retry.
+	 */
+	lvb->reserve_issuer = 0;
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
 		if (WARN_ON(!reg->lksb.lksb.sb_lkid))
 			continue;
+		if (reg == pr_dlm->reserve_issuer)
+			lvb->reserve_issuer = cpu_to_be32(reg->dlm_idx + 1);
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, reg->dlm_idx);
 		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
 				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
@@ -612,28 +644,12 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			if (reg->next_rem_ua_idx == 0)
 				scst_dlm_clear_sent_uas(ls, reg);
 
-			/*
-			 * Do we have UA's to deliver for this registrant?
-			 *
-			 * If so, generate a lock and keep a record of it.
-			 */
-			while (!list_empty(&reg->pending_rem_ua_list)) {
-				ua = list_first_entry(&reg->pending_rem_ua_list,
-						      struct scst_dlm_rem_ua, rem_ua_list_entry);
-
-				list_del_init(&ua->rem_ua_list_entry);
-
-				/*
-				 * Create new lock, add the entry to sent_rem_ua_list and increment
-				 * next_rem_ua_idx.
-				 */
-				scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
+			/* A send moves the entry. Retry failures in order. */
+			list_for_each_entry_safe(ua, next, &reg->pending_rem_ua_list,
+						 rem_ua_list_entry) {
+				if (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua))
+					break;
 			}
-
-			/*
-			 * We may have just increased next_rem_ua_idx in the above loop
-			 * (scst_dlm_pr_reg_send_rem_ua)
-			 */
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 
 			scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
@@ -1727,6 +1743,11 @@ static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 	TRACE_ENTRY();
 	lockdep_assert_pr_write_lock_held(dev);
 
+	/* An earlier publication may have failed before reaching this UA. */
+	ua = scst_dlm_find_ua(&reg->pending_rem_ua_list, key, asc, ascq);
+	if (ua)
+		goto out;
+
 	ua = scst_dlm_alloc_rem_ua();
 	if (!ua) {
 		PRINT_ERROR("Unable to allocate unit attention for dlm registrant");
@@ -1740,6 +1761,7 @@ static void scst_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 	/* Both DLM copy paths access this list under dev_pr_mutex. */
 	list_add_tail(&ua->rem_ua_list_entry, &reg->pending_rem_ua_list);
 
+out:
 	TRACE_EXIT();
 }
 
@@ -1760,10 +1782,10 @@ static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua)
 /*
  * scst_dlm_pr_reg_send_rem_ua - send a unit attention to the registrant on a remote node
  *
- * This will create a lock containing the necessary UA information, increment next_rem_ua_idx and
- * add the struct scst_dlm_rem_ua to the registrant's sent_rem_ua_list.
+ * Return true after publishing the UA. On failure
+ * leave it on the pending list for the next update, without a lock.
  */
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
+static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
 					struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua)
 {
 	char reg_ua_name[32];
@@ -1777,14 +1799,14 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	/* Always create a new lock. */
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_NL, &ua->lksb, 0, reg_ua_name, NULL) < 0) {
 		PRINT_ERROR("Failed to lock (NL) %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
+		goto failed;
 	}
 
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 			       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 			       reg_ua_name, NULL) < 0) {
 		PRINT_ERROR("Failed to lock %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
+		goto failed;
 	}
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
@@ -1795,14 +1817,21 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	ua_lvb->asc = ua->asc;
 	ua_lvb->ascq = ua->ascq;
 
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-			   reg_ua_name, NULL);
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
+			       DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_ua_name, NULL) < 0) {
+		PRINT_ERROR("Failed to publish %s.%s", dev->virt_name, reg_ua_name);
+		goto failed;
+	}
 	reg->next_rem_ua_idx++;
-	list_add_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
+	list_move_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
 
-out:
 	TRACE_EXIT();
+	return true;
+
+failed:
+	scst_dlm_rm_rem_ua_ls(ls, ua);
+	TRACE_EXIT();
+	return false;
 }
 
 /*
