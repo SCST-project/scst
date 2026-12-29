@@ -1324,6 +1324,31 @@ out:
 	return res ? res : (count || saved);
 }
 
+/*
+ * The command passed the local UA check before taking PR_LOCK. Retry a
+ * failed peer read here and let the next command see any queued UA before
+ * granting a new reservation. The normal PR write unlock notifies peers.
+ */
+bool scst_dlm_reserve_ready(struct scst_tgt_dev *tgt_dev)
+{
+	struct scst_device *dev = tgt_dev->dev;
+	struct scst_dev_registrant *reg = tgt_dev->registrant;
+	struct scst_tgt_dev *dst;
+
+	lockdep_assert_pr_write_lock_held(dev);
+	/* A live session can find the LUN before login commits its UA queue. */
+	dst = scst_pr_ua_tgt_dev(dev, reg);
+	if (!dst || test_bit(SCST_TGT_DEV_PR_PENDING, &dst->tgt_dev_flags))
+		return false;
+
+	if (reg->next_rem_ua_idx && scst_dlm_drain_slot(dev, dev->pr_dlm->ls, reg) < 0)
+		return false;
+
+	scst_dlm_complete_uas(&reg->pending_rem_ua_list, dst);
+	return !test_bit(SCST_TGT_DEV_UA_PENDING, &dst->tgt_dev_flags) &&
+		!test_bit(SCST_TGT_DEV_UA_PENDING, &tgt_dev->tgt_dev_flags);
+}
+
 /* Called under scst_mutex before the new nexus accepts commands. */
 int scst_dlm_login_uas(struct scst_tgt_dev *tgt_dev)
 {

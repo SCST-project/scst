@@ -2174,6 +2174,12 @@ void scst_pr_reserve(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	}
 
 	if (!dev->pr_is_set) {
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+		if (dev->pr_dlm && !scst_dlm_reserve_ready(tgt_dev)) {
+			scst_set_busy(cmd);
+			goto out;
+		}
+#endif
 		scst_pr_set_holder(dev, reg, scope, type);
 		if (dev->pr_dlm)
 			dev->pr_dlm->reserve_issuer = reg;
