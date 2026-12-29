@@ -350,6 +350,11 @@ static void scst_dlm_unlock_temp(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_
 	scst_dlm_put_temp(pr_dlm, handle);
 }
 
+/*
+ * Once local PR state has changed, finish every slot before publishing
+ * the data LVB. Skipping a slot can expose its old holder with the new
+ * registrant count, even to our own UA retry worker.
+ */
 static void scst_dlm_lock_retry(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb,
 				int flags, const char *name)
 {
@@ -741,7 +746,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	lvb->pr_type = dev->pr_type;
 	lvb->pr_scope = dev->pr_scope;
 	lvb->pr_aptpl = dev->pr_aptpl;
-	lvb->nr_registrants = cpu_to_be32(nr_registrants);
 	lvb->pr_generation = cpu_to_be32(dev->pr_generation);
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
@@ -752,84 +756,75 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			int i = scst_get_available_dlm_idx(dev);
 
 			snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
-			if (scst_dlm_lock_wait(ls, DLM_LOCK_NL,
-					       &reg->lksb, 0, reg_name, NULL)
-			    >= 0) {
-				reg->dlm_idx = i;
-				reg->registered_by_nodeid = pr_dlm->local_nodeid;
-				reg->next_rem_ua_idx = 0;
-			}
+			scst_dlm_lock_retry(ls, DLM_LOCK_NL, &reg->lksb, 0, reg_name);
+			reg->dlm_idx = i;
+			reg->registered_by_nodeid = pr_dlm->local_nodeid;
+			reg->next_rem_ua_idx = 0;
 		}
 	}
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
-		if (WARN_ON(!reg->lksb.lksb.sb_lkid))
-			continue;
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, reg->dlm_idx);
-		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
-				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
-				       reg_name, NULL) >= 0) {
-			reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
-			memset(reg->lvb, 0, sizeof(reg->lvb));
-			reg_lvb->key = reg->key;
-			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
-			reg_lvb->version = 1;
-			reg_lvb->is_holder = dev->pr_holder == reg;
-			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
-			tid_size = scst_tid_size(reg->transport_id);
+		scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb,
+				    DLM_LKF_VALBLK | DLM_LKF_CONVERT, reg_name);
+		reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
+		memset(reg->lvb, 0, sizeof(reg->lvb));
+		reg_lvb->key = reg->key;
+		reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
+		reg_lvb->version = 1;
+		reg_lvb->is_holder = dev->pr_holder == reg;
+		reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
+		reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
+		tid_size = scst_tid_size(reg->transport_id);
 /* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
 #if 0
-			PRINT_INFO("Copying transport ID into %s." PR_REG_LOCK
-				   " (len %d)", dev->virt_name, reg->dlm_idx,
-				   tid_size);
-			print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16,
-				       1, reg->transport_id, tid_size, 1);
+		PRINT_INFO("Copying transport ID into %s." PR_REG_LOCK
+			   " (len %d)", dev->virt_name, reg->dlm_idx,
+			   tid_size);
+		print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16,
+			       1, reg->transport_id, tid_size, 1);
 #endif
-			if (WARN(tid_size > sizeof(reg_lvb->tid),
-				 "tid_size %d > %zd\n", tid_size,
-				 sizeof(reg_lvb->tid)))
-				tid_size = sizeof(reg_lvb->tid);
-			memcpy(reg_lvb->tid, reg->transport_id, tid_size);
+		if (WARN(tid_size > sizeof(reg_lvb->tid),
+			 "tid_size %d > %zd\n", tid_size,
+			 sizeof(reg_lvb->tid)))
+			tid_size = sizeof(reg_lvb->tid);
+		memcpy(reg_lvb->tid, reg->transport_id, tid_size);
+
+		/*
+		 * If the destination has consumed all the UAs, then
+		 * remove any that we sent and recorded.
+		 */
+		if (reg->next_rem_ua_idx == 0)
+			scst_dlm_clear_sent_uas(ls, reg);
+
+		/*
+		 * Do we have UA's to deliver for this registrant?
+		 *
+		 * If so, generate a lock and keep a record of it.
+		 */
+		while (!list_empty(&reg->pending_rem_ua_list)) {
+			ua = list_first_entry(&reg->pending_rem_ua_list,
+					      struct scst_dlm_rem_ua, rem_ua_list_entry);
+
+			list_del_init(&ua->rem_ua_list_entry);
 
 			/*
-			 * If the destination has consumed all the UAs, then
-			 * remove any that we sent and recorded.
+			 * Create new lock, add the entry to sent_rem_ua_list and increment
+			 * next_rem_ua_idx.
 			 */
-			if (reg->next_rem_ua_idx == 0)
-				scst_dlm_clear_sent_uas(ls, reg);
-
-			/*
-			 * Do we have UA's to deliver for this registrant?
-			 *
-			 * If so, generate a lock and keep a record of it.
-			 */
-			while (!list_empty(&reg->pending_rem_ua_list)) {
-				ua = list_first_entry(&reg->pending_rem_ua_list,
-						      struct scst_dlm_rem_ua, rem_ua_list_entry);
-
-				list_del_init(&ua->rem_ua_list_entry);
-
-				/*
-				 * Create new lock, add the entry to sent_rem_ua_list and increment
-				 * next_rem_ua_idx.
-				 */
-				scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
-			}
-
-			/*
-			 * We may have just increased next_rem_ua_idx in the above loop
-			 * (scst_dlm_pr_reg_send_rem_ua)
-			 */
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
-
-			scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
-		} else {
-			PRINT_ERROR("Failed to lock %s.%s", dev->virt_name,
-				    reg_name);
+			scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
 		}
+
+		/*
+		 * We may have just increased next_rem_ua_idx in the above loop
+		 * (scst_dlm_pr_reg_send_rem_ua)
+		 */
+		reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
+
+		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
+	lvb->nr_registrants = cpu_to_be32(nr_registrants);
 
 	scst_pr_write_unlock(dev);
 }
