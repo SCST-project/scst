@@ -756,6 +756,14 @@ static const struct {
 
 #define SCST_PR_HEADER_SIZE	sizeof(scst_pr_empty_header)
 #define SCST_PR_FILE_LIMIT	(15 * 1024 * 1024)
+/* A record starts with a holder flag of zero or one. */
+#define SCST_PR_RECORD_END	0xff
+
+/* Limit both load and rotation reads independently of the backing capacity. */
+static loff_t scst_pr_read_size(const char *name)
+{
+	return min_t(loff_t, scst_file_or_bdev_size(name), SCST_PR_FILE_LIMIT);
+}
 
 /* Return the end of the last complete record, or zero for an invalid image. */
 static size_t scst_pr_image_size(const u8 *buf, size_t len)
@@ -763,7 +771,7 @@ static size_t scst_pr_image_size(const u8 *buf, size_t len)
 	/* Signature, version, APTPL, reservation flag, type and scope. */
 	size_t pos = SCST_PR_HEADER_SIZE;
 
-	if (len < pos || len >= SCST_PR_FILE_LIMIT)
+	if (len < pos)
 		return 0;
 	if (get_unaligned((const u64 *)buf) != SCST_PR_FILE_SIGN ||
 	    get_unaligned((const u64 *)(buf + sizeof(u64))) != SCST_PR_FILE_VERSION)
@@ -775,12 +783,15 @@ static size_t scst_pr_image_size(const u8 *buf, size_t len)
 		return 0;
 
 	while (pos < len) {
+		/* An active header alone must never look like a successful CLEAR. */
+		if (buf[pos] == SCST_PR_RECORD_END)
+			return pos == SCST_PR_HEADER_SIZE ? 0 : pos;
 		/*
 		 * O_TRUNC does not shrink a block device. A sector-sized
 		 * image (also when copied to .1) can have one spare byte
 		 * that the version 1 reader has always skipped.
 		 */
-		if (len - pos == 1 && IS_ALIGNED(len, 512))
+		if (len < SCST_PR_FILE_LIMIT && len - pos == 1 && IS_ALIGNED(len, 512))
 			return pos;
 		/* Holder flag followed by at least the TransportID header. */
 		if (len - pos < 1 + 4)
@@ -789,12 +800,38 @@ static size_t scst_pr_image_size(const u8 *buf, size_t len)
 		pos += scst_tid_size(buf + pos);
 		pos += sizeof(__be64) + sizeof(u16);
 	}
-	return pos == len ? pos : 0;
+	/* At the read limit only an explicit end marker proves completeness. */
+	return pos == len && len < SCST_PR_FILE_LIMIT ? pos : 0;
 }
 
-static bool scst_pr_valid_file(const u8 *buf, size_t len)
+/* O_TRUNC leaves the tail of a block device intact, including old keys. */
+static int scst_pr_finish_image_mode(struct file *file, loff_t pos, umode_t mode)
 {
-	return scst_pr_image_size(buf, len) != 0;
+	const u8 end = SCST_PR_RECORD_END;
+	loff_t size;
+	ssize_t res;
+
+	if (pos >= SCST_PR_FILE_LIMIT)
+		return -EFBIG;
+	if (S_ISBLK(mode))
+		size = vfs_llseek(file, 0, SEEK_END);
+	else
+		size = i_size_read(file_inode(file));
+	if (size < 0)
+		return size;
+	if (size == pos)
+		return 0;
+	if (size < pos)
+		return -EIO;
+	res = kernel_write(file, &end, sizeof(end), &pos);
+	if (res != sizeof(end))
+		return res < 0 ? res : -EIO;
+	return 0;
+}
+
+static int scst_pr_finish_image(struct file *file, loff_t pos)
+{
+	return scst_pr_finish_image_mode(file, pos, file_inode(file)->i_mode);
 }
 
 SCST_KUNIT_VISIBLE
@@ -824,7 +861,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 
 	TRACE_PR("Loading persistent file '%s'", file_name);
 
-	file_size = scst_file_or_bdev_size(file_name);
+	file_size = scst_pr_read_size(file_name);
 	if (file_size < 0) {
 		res = file_size;
 		goto out;
@@ -837,9 +874,8 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 		goto out;
 	}
 
-	/* Let's limit the file size by some reasonable number */
-	if (!file_size || file_size >= SCST_PR_FILE_LIMIT) {
-		PRINT_ERROR("Invalid PR file size %d", (int)file_size);
+	if (!file_size) {
+		PRINT_ERROR("Empty PR file '%s'", file_name);
 		res = -EINVAL;
 		goto out_close;
 	}
@@ -1036,7 +1072,7 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 {
 	int res = 0;
 	struct file *file;
-	loff_t pos = 0;
+	loff_t file_size, pos = 0;
 	u64 sign;
 	u64 version;
 	u8 pr_is_set, aptpl;
@@ -1051,12 +1087,15 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	/* A transient read failure can hide a newer, intact primary. */
-	if (dev->pr_loaded_from_backup)
-		res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
-					       SCST_PR_FILE_LIMIT, scst_pr_valid_file);
-	else
-		res = scst_backup_file(dev->pr_file_name, dev->pr_file_name1);
+	if (!dev->pr_file_name || !dev->pr_file_name1) {
+		res = -EINVAL;
+		goto out;
+	}
+
+	/* The primary and backup can have different capacities. */
+	file_size = scst_pr_read_size(dev->pr_file_name);
+	res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
+				       file_size, scst_pr_image_size, scst_pr_finish_image);
 	if (res) {
 		PRINT_ERROR("Unable to back up PR file '%s' - error %d",
 			    dev->pr_file_name, res);
@@ -1142,6 +1181,10 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		if (res != sizeof(reg->rel_tgt_id))
 			goto write_error;
 	}
+
+	res = scst_pr_finish_image(file, pos);
+	if (res)
+		goto write_error;
 
 	res = vfs_fsync(file, 1);
 	if (res != 0) {

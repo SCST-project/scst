@@ -15779,41 +15779,43 @@ void scst_vfs_unlink_and_put(struct path *path)
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
-static int scst_write_backup(struct file *file, const void *buf, size_t len)
+static int scst_write_backup(struct file *file, const void *buf, size_t len,
+			     int (*finish)(struct file *file, loff_t pos))
 {
 	loff_t pos = 0;
 	ssize_t res = kernel_write(file, buf, len, &pos);
 
 	if (res != len)
 		return res < 0 ? res : -EIO;
+	if (finish) {
+		res = finish(file, pos);
+		if (res)
+			return res;
+	}
 	return vfs_fsync(file, 0);
 }
 
 int scst_backup_file(const char *src, const char *dest)
 {
-	return scst_backup_file_checked(src, dest, 0, NULL);
+	if (!src || !dest)
+		return -EINVAL;
+	return scst_backup_file_checked(src, dest, scst_file_or_bdev_size(src), NULL, NULL);
 }
 
-/* Skip rejected images before opening the destination. Propagate all I/O errors. */
-int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
-			     bool (*valid)(const u8 *buf, size_t len))
+/* Copy only the valid prefix and finish it before signing the destination. */
+int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size,
+			     size_t (*image_size)(const u8 *buf, size_t len),
+			     int (*finish)(struct file *file, loff_t pos))
 {
 	int res = 0;
-	loff_t file_size, pos;
+	loff_t pos;
 	u8 *buf = NULL, first;
 	struct file *file_src = NULL, *file_dest = NULL;
 
 	TRACE_ENTRY();
 
-	if (!src || !dest) {
-		res = -EINVAL;
-		PRINT_ERROR("%s", "Invalid persistent files path - backup skipped");
-		goto out;
-	}
-
 	TRACE_DBG("Copying '%s' into '%s'", src, dest);
 
-	file_size = scst_file_or_bdev_size(src);
 	/* A first save or an interrupted truncate has no data to back up. */
 	if (file_size == -ENOENT || file_size == 0)
 		goto out;
@@ -15821,9 +15823,6 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 		res = file_size;
 		goto out;
 	}
-
-	if (limit && file_size >= limit)
-		goto out;
 
 	file_src = scst_filp_open(src, O_RDONLY, 0);
 	if (IS_ERR(file_src)) {
@@ -15847,9 +15846,14 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 		goto out_close;
 	}
 
-	if (valid && !valid(buf, file_size)) {
-		res = 0;
-		goto out_close;
+	if (image_size) {
+		size_t len = image_size(buf, file_size);
+
+		if (!len || len > file_size) {
+			res = 0;
+			goto out_close;
+		}
+		file_size = len;
 	}
 
 	file_dest = scst_filp_open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -15867,9 +15871,9 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 	 */
 	first = buf[0];
 	buf[0] = 0;
-	res = scst_write_backup(file_dest, buf, file_size);
+	res = scst_write_backup(file_dest, buf, file_size, finish);
 	if (!res)
-		res = scst_write_backup(file_dest, &first, sizeof(first));
+		res = scst_write_backup(file_dest, &first, sizeof(first), NULL);
 	if (res)
 		PRINT_ERROR("Unable to save backup file '%s' - error %d", dest, res);
 

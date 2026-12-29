@@ -716,8 +716,9 @@ int scst_pr_init(struct scst_device *dev);
 void scst_vfs_unlink_and_put(struct path *path);
 
 int scst_backup_file(const char *src, const char *dest);
-int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
-			     bool (*valid)(const u8 *buf, size_t len));
+int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size,
+			     size_t (*image_size)(const u8 *buf, size_t len),
+			     int (*finish)(struct file *file, loff_t pos));
 
 struct scst_cmd *__scst_create_prepare_internal_cmd(const u8 *cdb, unsigned int cdb_len,
 						    enum scst_cmd_queue_type queue_type,
