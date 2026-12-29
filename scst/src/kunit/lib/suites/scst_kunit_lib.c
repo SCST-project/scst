@@ -309,12 +309,29 @@ static int scst_dlm_read_nodeids_error(char **entries)
 	return *error;
 }
 
+static int dlm_fail_join_with_pending_uas(char **entries)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct scst_device *dev = test->priv;
+	struct scst_dev_registrant *reg;
+
+	/* Activation now unwinds the failed join before returning to the caller. */
+	KUNIT_EXPECT_NULL(test, dev->pr_dlm->ls);
+	scst_pr_write_lock(dev);
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		dev->cl_ops->pr_reg_queue_rem_ua(dev, reg,
+						 SCST_LOAD_SENSE(scst_sense_reservation_released));
+		KUNIT_EXPECT_FALSE(test, list_empty(&reg->pending_rem_ua_list));
+	}
+	scst_pr_write_unlock(dev);
+	*entries = NULL;
+	return -EIO;
+}
+
 static void scst_dlm_cleanup_without_lockspace(struct kunit *test)
 {
 	struct scst_dev_registrant *regs;
 	struct scst_device *dev;
-	struct scst_lksb lock;
-	int error = -EIO;
 	int i;
 
 	dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
@@ -326,22 +343,14 @@ static void scst_dlm_cleanup_without_lockspace(struct kunit *test)
 	for (i = 0; i < 2; i++)
 		list_add_tail(&regs[i].dev_registrants_list_entry, &dev->dev_registrants_list);
 
-	test->priv = &error;
-	kunit_activate_static_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
-	dlm_assert_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
-	KUNIT_ASSERT_EQ(test, scst_pr_set_cluster_mode(dev, true, "test"), 0);
-	KUNIT_EXPECT_NULL(test, dev->pr_dlm->ls);
-
-	dev->cl_ops->pr_write_lock(dev, &lock);
-	for (i = 0; i < 2; i++)
-		dev->cl_ops->pr_reg_queue_rem_ua(dev, &regs[i],
-						 SCST_LOAD_SENSE(scst_sense_reservation_released));
-	dev->cl_ops->pr_write_unlock(dev, &lock);
-	for (i = 0; i < 2; i++)
-		KUNIT_EXPECT_FALSE(test, list_empty(&regs[i].pending_rem_ua_list));
-
-	KUNIT_EXPECT_EQ(test, scst_pr_set_cluster_mode(dev, false, "test"), 0);
+	test->priv = dev;
+	kunit_activate_static_stub(test, scst_dlm_read_nodeids, dlm_fail_join_with_pending_uas);
+	dlm_assert_stub(test, scst_dlm_read_nodeids, dlm_fail_join_with_pending_uas);
+	KUNIT_EXPECT_EQ(test, scst_pr_set_cluster_mode(dev, true, "test"), -EIO);
+	KUNIT_EXPECT_PTR_EQ(test, dev->cl_ops, &scst_no_dlm_cl_ops);
 	KUNIT_EXPECT_NULL(test, dev->pr_dlm);
+	if (dev->pr_dlm)
+		scst_dlm_cl_ops.pr_cleanup(dev);
 	scst_pr_write_lock(dev);
 	for (i = 0; i < 2; i++) {
 		KUNIT_EXPECT_TRUE(test, list_empty(&regs[i].pending_rem_ua_list));

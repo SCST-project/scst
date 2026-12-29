@@ -2359,7 +2359,7 @@ int __scst_check_local_events(struct scst_cmd *cmd, bool preempt_tests_only)
 	}
 
 	if (!preempt_tests_only) {
-		if (dev->cl_ops->pr_is_set(dev)) {
+		if (dev->pr_is_set) {
 			if (unlikely(!scst_pr_is_cmd_allowed(cmd))) {
 				scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
 				goto out_complete;

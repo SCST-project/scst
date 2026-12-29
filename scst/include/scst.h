@@ -2720,7 +2720,6 @@ struct scst_dev_registrant {
  * struct scst_cl_ops - Encapsulation of behavior that depends on cluster mode
  * @pr_init:         Initialize resources needed by one of the functions below.
  * @pr_cleanup:      Free resources allocated by one of the functions below.
- * @pr_is_set:       Whether or not one of the registrants holds a reservation.
  * @pr_init_reg:     Cluster-specific registrant initialization.
  * @pr_rm_reg:       Cluster-specific registrant cleanup.
  * @pr_write_lock:   Lock the PR data structures for write access.
@@ -2739,7 +2738,6 @@ struct scst_dev_registrant {
 struct scst_cl_ops {
 	int  (*pr_init)(struct scst_device *dev, const char *cl_dev_id);
 	void (*pr_cleanup)(struct scst_device *dev);
-	bool (*pr_is_set)(struct scst_device *dev);
 	void (*pr_init_reg)(struct scst_device *dev,
 			    struct scst_dev_registrant *reg);
 	void (*pr_rm_reg)(struct scst_device *dev,
