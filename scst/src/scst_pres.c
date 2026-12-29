@@ -1284,7 +1284,7 @@ int scst_pr_set_cluster_mode(struct scst_device *dev, bool cluster_mode,
 	/* cppcheck-suppress-end constParameterCallback symbolName=dev */
 	int res = 0;
 
-#if defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE) && \
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && \
 	!defined(CONFIG_SCST_NO_DLM)
 	bool cluster_mode_enabled = false;
 
