@@ -1855,14 +1855,15 @@ unlock_pr:
 
 	scst_dlm_update_nodeids(pr_dlm);
 
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	/*
+	 * Dropping the post-join lock lets the joining node release PR_LOCK.
+	 * Serialize our notification with the next command via the reread
+	 * worker instead of waiting for peer locks under ls_mutex alone.
+	 */
+	queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
-
-	PRINT_INFO("Finished notifying other nodes about the new PR state");
 }
 
 /*
@@ -1947,10 +1948,14 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 	if (res >= 0) {
 		mutex_lock(&pr_dlm->ls_mutex);
 		if (pr_dlm->ls == ls) {
-			if (reread)
+			if (reread) {
 				scst_trigger_reread_lvb(pr_dlm, ls);
-			else
-				scst_trigger_lvb_update(pr_dlm, ls);
+			} else {
+				res = scst_dlm_repair_data(pr_dlm, ls);
+				if (res)
+					PRINT_WARNING("%s: failed to import repaired PR data (%d)",
+						      pr_dlm->dev->virt_name, res);
+			}
 		}
 		mutex_unlock(&pr_dlm->ls_mutex);
 	}
