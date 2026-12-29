@@ -1067,6 +1067,7 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 	u8 pr_is_set, aptpl;
 	struct scst_dev_registrant *reg;
 
+	SCST_KUNIT_REDIRECT(scst_pr_sync_device_file, dev);
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);

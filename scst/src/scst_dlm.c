@@ -97,7 +97,8 @@ static inline void compile_time_size_checks(void)
 	BUILD_BUG_ON(sizeof(struct pr_reg_lvb) != 248);
 }
 
-static void scst_dlm_ast(void *astarg)
+SCST_KUNIT_VISIBLE
+void scst_dlm_ast(void *astarg)
 {
 	struct scst_lksb *lksb = astarg;
 
@@ -108,8 +109,10 @@ static void scst_dlm_ast(void *astarg)
 		complete(&lksb->completion);
 }
 
-static int scst_dlm_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, int flags)
+SCST_KUNIT_VISIBLE
+int scst_dlm_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, int flags)
 {
+	SCST_KUNIT_REDIRECT(scst_dlm_unlock, ls, lksb, flags);
 	return dlm_unlock(ls, lksb->lksb.sb_lkid, flags, &lksb->lksb, lksb);
 }
 
@@ -155,9 +158,10 @@ static void scst_dlm_force_unlock_and_drain(dlm_lockspace_t *ls,
  * idle granted lock. Drop it to NL without publishing an unread LVB, then
  * drain the unlock even if the original grant was merely delayed.
  */
-static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb,
-			       void (*bast)(void *, int))
+SCST_KUNIT_VISIBLE
+int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb, void (*bast)(void *, int))
 {
+	SCST_KUNIT_REDIRECT(scst_dlm_drop_grant, ls, lksb, bast);
 	return dlm_lock(ls, DLM_LOCK_NL, &lksb->lksb, DLM_LKF_CONVERT, NULL, 0, 0,
 			scst_dlm_ast, lksb, bast);
 }
@@ -172,24 +176,29 @@ static int scst_dlm_drop_grant(dlm_lockspace_t *ls, struct scst_lksb *lksb,
  * A delayed PW grant must not satisfy the wait for our return to CR.
  * The next conversion reinstalls scst_dlm_ast().
  */
-static void scst_dlm_revert_ast(void *arg)
+SCST_KUNIT_VISIBLE
+void scst_dlm_revert_ast(void *arg)
 {
 	struct scst_lksb *lksb = arg;
 
 	complete(&lksb->drained);
 }
 
-static int scst_dlm_revert_pw(dlm_lockspace_t *ls, struct scst_lksb *lksb)
+SCST_KUNIT_VISIBLE
+int scst_dlm_revert_pw(dlm_lockspace_t *ls, struct scst_lksb *lksb)
 {
+	SCST_KUNIT_REDIRECT(scst_dlm_revert_pw, ls, lksb);
 	/* Do not write an LVB that the command has never inspected. */
 	return dlm_lock(ls, DLM_LOCK_CR, &lksb->lksb, DLM_LKF_CONVERT, NULL, 0, 0,
 			scst_dlm_revert_ast, lksb, NULL);
 }
 #endif
 
-static int scst_dlm_submit_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
-				int flags, const char *name, void (*bast)(void *, int))
+SCST_KUNIT_VISIBLE
+int scst_dlm_submit_lock(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock, int flags,
+			 const char *name, void (*bast)(void *, int))
 {
+	SCST_KUNIT_REDIRECT(scst_dlm_submit_lock, ls, mode, lock, flags, name, bast);
 	return dlm_lock(ls, mode, &lock->lksb, flags, (void *)name, name ? strlen(name) : 0,
 			0, scst_dlm_ast, lock, bast);
 }
@@ -341,9 +350,9 @@ abandon:
 	return -ETIMEDOUT;
 }
 
-static int scst_dlm_lock_wait_timeout(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock,
-				      int flags, const char *name, void (*bast)(void *, int),
-				      unsigned long timeout)
+SCST_KUNIT_VISIBLE
+int scst_dlm_lock_wait_timeout(dlm_lockspace_t *ls, int mode, struct scst_lksb *lock, int flags,
+			       const char *name, void (*bast)(void *, int), unsigned long timeout)
 {
 	int res;
 
@@ -1296,10 +1305,12 @@ out:
 	kfree(argv[0]);
 }
 
-static int scst_dlm_release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
+SCST_KUNIT_VISIBLE
+int scst_dlm_release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id)
 {
 	int res;
 
+	SCST_KUNIT_REDIRECT(scst_dlm_release_lockspace, ls, cl_dev_id);
 	res = dlm_release_lockspace(ls, 1);
 	if (res) {
 		PRINT_ERROR("releasing lockspace for %s failed: %d",
@@ -1368,13 +1379,20 @@ static int scst_dlm_repair_data(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t
 	return res;
 }
 
+SCST_KUNIT_VISIBLE
+void scst_dlm_schedule_import(struct scst_pr_dlm_data *pr_dlm, unsigned long delay)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_schedule_import, pr_dlm, delay);
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work, delay);
+}
+
 static void scst_dlm_import_failed(struct scst_pr_dlm_data *pr_dlm, int res)
 {
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 	/* Stop serving the old state before acknowledging the peer update. */
 	smp_store_release(&pr_dlm->import_pending, true);
 	PRINT_WARNING("%s: failed to import PR state (%d), retrying", pr_dlm->dev->virt_name, res);
-	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work, HZ);
+	scst_dlm_schedule_import(pr_dlm, HZ);
 }
 
 static void scst_dlm_import_complete(struct scst_pr_dlm_data *pr_dlm)
@@ -1385,7 +1403,8 @@ static void scst_dlm_import_complete(struct scst_pr_dlm_data *pr_dlm)
 }
 
 /* Start with PR_DATA_LOCK in PW mode. Drop to CR while peers publish their copy. */
-static int scst_dlm_join_data(struct scst_device *dev, dlm_lockspace_t *ls)
+SCST_KUNIT_VISIBLE
+int scst_dlm_join_data(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
 	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
@@ -1412,7 +1431,8 @@ static int scst_dlm_join_data(struct scst_device *dev, dlm_lockspace_t *ls)
  * cancellation. Let the holder finish its abort on scsi_tm. Only unlock
  * after a grant AST or an accepted conversion proves we own the lock.
  */
-static void scst_dlm_reap_waiter(dlm_lockspace_t *ls, struct scst_lksb *lock, unsigned long timeout)
+SCST_KUNIT_VISIBLE
+void scst_dlm_reap_waiter(dlm_lockspace_t *ls, struct scst_lksb *lock, unsigned long timeout)
 {
 	for (;;) {
 		int res;
@@ -1440,14 +1460,29 @@ static void scst_dlm_reap_work(struct work_struct *work)
 	scst_dlm_reap_waiter(waiter->ls, &waiter->lock, HZ);
 }
 
+SCST_KUNIT_VISIBLE
+void scst_dlm_queue_reap(struct work_struct *work)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_queue_reap, work);
+	queue_work(system_unbound_wq, work);
+}
+
+SCST_KUNIT_VISIBLE
+void scst_dlm_flush_reap(struct work_struct *work)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_flush_reap, work);
+	flush_work(work);
+}
+
 /* Finish using ls before shutdown, but keep AST storage until DLM has drained it. */
-static void scst_dlm_release_waiters(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+SCST_KUNIT_VISIBLE
+void scst_dlm_release_waiters(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
 {
 	struct llist_node *retired = llist_del_all(&pr_dlm->retired);
 	struct scst_dlm_waiter *waiter, *tmp;
 
 	llist_for_each_entry(waiter, retired, entry)
-		flush_work(&waiter->work);
+		scst_dlm_flush_reap(&waiter->work);
 	if (scst_dlm_release_lockspace(ls, pr_dlm->cl_dev_id))
 		return;
 	pr_dlm->data_ast_pending = false;
@@ -1482,7 +1517,7 @@ static int scst_dlm_acquire_waiter(struct scst_pr_dlm_data *pr_dlm, dlm_lockspac
 		INIT_WORK(&waiter->work, scst_dlm_reap_work);
 		llist_add(&waiter->entry, &pr_dlm->retired);
 		if (waiter->lock.lksb.sb_lkid)
-			queue_work(system_unbound_wq, &waiter->work);
+			scst_dlm_queue_reap(&waiter->work);
 		return -ETIMEDOUT;
 	}
 	if (res < 0) {
@@ -1506,7 +1541,8 @@ static int scst_dlm_acquire_pr(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t 
 }
 
 /* Keep PR_LOCK through the last import and publication of the lockspace. */
-static int scst_dlm_join_lockspace(struct scst_device *dev, dlm_lockspace_t *ls)
+SCST_KUNIT_VISIBLE
+int scst_dlm_join_lockspace(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct scst_dlm_waiter *waiter;
@@ -1735,6 +1771,13 @@ static void scst_dlm_res_lock(struct scst_device *dev,
 	dev->pr_dlm->had_local_reservation = !!dev->reserved_by;
 }
 
+SCST_KUNIT_VISIBLE
+void scst_dlm_schedule_release(struct scst_pr_dlm_data *pr_dlm, unsigned long delay)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_schedule_release, pr_dlm, delay);
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, delay);
+}
+
 static void scst_dlm_res_unlock(struct scst_device *dev,
 				const struct scst_lksb *pr_lksb)
 	__releases(&dev->dev_lock)
@@ -1750,7 +1793,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 	if (!pr_lksb->pr_dlm) {
 		/* Session teardown cannot retry the operation like a command. */
 		if (released && ls)
-			queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, 0);
+			scst_dlm_schedule_release(pr_dlm, 0);
 		return;
 	}
 
@@ -1767,7 +1810,8 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
  * Retry without a session reference. PR_LOCK serializes us with the next
  * reservation. Only clear our own node ID if it still has no local holder.
  */
-static void scst_dlm_release_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_dlm_release_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work, struct scst_pr_dlm_data,
 						      release_work.work);
@@ -1780,7 +1824,7 @@ static void scst_dlm_release_work(struct work_struct *work)
 
 	scst_dlm_lock_command(dev, &pr_lksb, false);
 	if (!pr_lksb.pr_dlm) {
-		queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->release_work, HZ);
+		scst_dlm_schedule_release(pr_dlm, HZ);
 		return;
 	}
 	ls = pr_dlm->ls;
@@ -1906,11 +1950,27 @@ static void scst_dlm_post_bast(void *bastarg, int mode)
 		queue_work(pr_dlm->from_wq, &pr_dlm->copy_from_dlm_work);
 }
 
+SCST_KUNIT_VISIBLE
+void scst_dlm_convert_post(dlm_lockspace_t *ls, int mode, struct scst_lksb *post)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_convert_post, ls, mode, post);
+	dlm_lock(ls, mode, &post->lksb, DLM_LKF_CONVERT, NULL, 0, 0,
+		 scst_dlm_post_ast, post, scst_dlm_post_bast);
+}
+
+SCST_KUNIT_VISIBLE
+void scst_dlm_schedule_reread(struct scst_pr_dlm_data *pr_dlm)
+{
+	SCST_KUNIT_REDIRECT(scst_dlm_schedule_reread, pr_dlm);
+	queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
+}
+
 /*
  * Note: the node that has invoked scst_trigger_lvb_update() holds PR_LOCK
  * in EX mode and waits until this function has finished.
  */
-static void scst_copy_to_dlm_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_copy_to_dlm_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, copy_to_dlm_work);
@@ -1949,9 +2009,7 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 	scst_dlm_write_data(dev, ls, true);
 
 unlock_pr:
-	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb.lksb,
-		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
-		      &pr_dlm->post_join_lksb, scst_dlm_post_bast);
+	scst_dlm_convert_post(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb);
 
 	PRINT_INFO("Finished copying PR state to the DLM");
 
@@ -1963,14 +2021,15 @@ unlock_pr:
 	 * worker instead of waiting for peer locks under ls_mutex alone.
 	 */
 	if (!pr_dlm->import_pending)
-		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
+		scst_dlm_schedule_reread(pr_dlm);
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
 
 /* The peer holds PR_LOCK until we drop our post-update lock. */
-static void scst_dlm_import_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+SCST_KUNIT_VISIBLE
+void scst_dlm_import_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
 {
 	bool modified = false;
 	int res;
@@ -1982,7 +2041,7 @@ static void scst_dlm_import_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspac
 	}
 	scst_dlm_import_complete(pr_dlm);
 	if (modified)
-		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
+		scst_dlm_schedule_reread(pr_dlm);
 }
 
 /*
@@ -1995,7 +2054,8 @@ static void scst_dlm_import_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspac
  * scst_pr_init_tgt_dev() and scst_pr_clear_tgt_dev() in scst_pres.c protect
  * these manipulations by locking the PR data structures for writing.
  */
-static void scst_copy_from_dlm_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_copy_from_dlm_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, copy_from_dlm_work);
@@ -2009,9 +2069,7 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
 	scst_dlm_import_update(pr_dlm, ls);
 
-	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb.lksb,
-		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
-		      &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
+	scst_dlm_convert_post(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb);
 
 	scst_dlm_update_nodeids(pr_dlm);
 
@@ -2087,7 +2145,8 @@ void scst_reread_lvb_work(struct work_struct *work)
 }
 
 /* Retry a failed live import under PR_LOCK, asking peers to repair invalid data. */
-static void scst_lvb_upd_work(struct work_struct *work)
+SCST_KUNIT_VISIBLE
+void scst_lvb_upd_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, lvb_upd_work.work);
