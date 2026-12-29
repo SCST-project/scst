@@ -15749,6 +15749,19 @@ out_unlock:
 	TRACE_EXIT();
 }
 
+int scst_sync_directory(const struct path *parent)
+{
+	struct file *dir;
+	int res;
+
+	dir = dentry_open(parent, O_RDONLY | O_DIRECTORY, current_cred());
+	if (IS_ERR(dir))
+		return PTR_ERR(dir);
+	res = vfs_fsync(dir, 0);
+	filp_close(dir, NULL);
+	return res;
+}
+
 /* Revalidate the lookup after taking the parent lock. */
 SCST_KUNIT_VISIBLE
 int scst_unlink_locked(const struct path *path, const struct dentry *parent, const char *name)
@@ -15779,37 +15792,44 @@ int scst_unlink_locked(const struct path *path, const struct dentry *parent, con
 #endif
 }
 
-static int scst_unlink_path(const struct path *path, const char *name)
+/* The caller pins the mount and child until after any directory sync. */
+int scst_unlink_path(const struct path *path, const char *name, bool single_link, int *sync_error)
 {
-	struct dentry *parent;
+	struct path parent = { .mnt = path->mnt };
+	const struct inode *inode = path->dentry->d_inode;
 	struct inode *dir;
 	int res;
 
 	res = mnt_want_write(path->mnt);
 	if (res)
 		return res;
-	parent = dget_parent(path->dentry);
-	dir = parent->d_inode;
+	parent.dentry = dget_parent(path->dentry);
+	dir = parent.dentry->d_inode;
 	/* 5955102c9984 ("wrappers for ->i_mutex access") # v4.5. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
 	inode_lock_nested(dir, I_MUTEX_PARENT);
 #else
 	mutex_lock_nested(&dir->i_mutex, I_MUTEX_PARENT);
 #endif
-	res = scst_unlink_locked(path, parent, name);
+	if (single_link && (!S_ISREG(inode->i_mode) || inode->i_nlink != 1))
+		res = -EMLINK;
+	else
+		res = scst_unlink_locked(path, parent.dentry, name);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
 	inode_unlock(dir);
 #else
 	mutex_unlock(&dir->i_mutex);
 #endif
 	mnt_drop_write(path->mnt);
-	dput(parent);
+	if (!res && sync_error)
+		*sync_error = scst_sync_directory(&parent);
+	dput(parent.dentry);
 	return res;
 }
 
 void scst_vfs_unlink_and_put(struct path *path)
 {
-	scst_unlink_path(path, NULL);
+	scst_unlink_path(path, NULL, false, NULL);
 	path_put(path);
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
@@ -15834,13 +15854,14 @@ int scst_backup_file(const char *src, const char *dest)
 {
 	if (!src || !dest)
 		return -EINVAL;
-	return scst_backup_file_checked(src, dest, scst_file_or_bdev_size(src), NULL, NULL);
+	return scst_backup_file_checked(src, dest, scst_file_or_bdev_size(src), NULL, NULL, NULL);
 }
 
 /* Copy only the valid prefix and finish it before signing the destination. */
 int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size,
 			     size_t (*image_size)(const u8 *buf, size_t len),
-			     int (*finish)(struct file *file, loff_t pos))
+			     int (*finish)(struct file *file, loff_t pos),
+			     bool *recover_from_backup)
 {
 	int res = 0;
 	loff_t pos;
@@ -15891,6 +15912,10 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size
 		file_size = len;
 	}
 
+	/* The source is valid again. O_TRUNC can destroy the backup. */
+	if (recover_from_backup)
+		*recover_from_backup = false;
+
 	file_dest = scst_filp_open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file_dest)) {
 		res = PTR_ERR(file_dest);
@@ -15932,7 +15957,7 @@ int scst_remove_file(const char *name)
 
 	res = scst_kern_path(name, 0, &path);
 	if (!res) {
-		res = scst_unlink_path(&path, name);
+		res = scst_unlink_path(&path, name, false, NULL);
 		path_put(&path);
 	} else {
 		TRACE_DBG("Unable to lookup file '%s' - error %d", name, res);

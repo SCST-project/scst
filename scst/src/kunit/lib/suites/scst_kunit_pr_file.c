@@ -531,7 +531,12 @@ static void pr_file_clear_after_unlink_error(struct kunit *test)
 	scst_pr_sync_device_file(dev);
 	scst_pr_sync_device_file(dev);
 	scst_pr_remove_registrant(dev, reg);
+	/* Anonymous shmem files ordinarily have no directory entries. */
+	set_nlink(file_inode(f->primary), 1);
+	set_nlink(file_inode(f->backup), 1);
 	scst_pr_sync_device_file(dev);
+	clear_nlink(file_inode(f->primary));
+	clear_nlink(file_inode(f->backup));
 	mutex_unlock(&dev->dev_pr_mutex);
 
 	/* Both copies used to have a holder. Either may be read first. */
@@ -572,7 +577,9 @@ static void pr_file_failed_clear_write(struct kunit *test)
 	f->primary->f_mode &= ~FMODE_CAN_WRITE;
 	mutex_lock(&dev->dev_pr_mutex);
 	scst_pr_remove_registrant(dev, reg);
+	set_nlink(file_inode(f->primary), 1);
 	scst_pr_sync_device_file(dev);
+	clear_nlink(file_inode(f->primary));
 	mutex_unlock(&dev->dev_pr_mutex);
 	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 20);
 	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->backup)), 0);

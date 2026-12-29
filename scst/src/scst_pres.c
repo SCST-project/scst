@@ -997,40 +997,74 @@ out:
 	return res;
 }
 
+/*
+ * Only unlink an ordinary file with a single name. Removing a local
+ * symlink or device node leaves the image accessible to the next owner
+ * and prevents subsequent saves from reaching the same storage.
+ */
+static int scst_pr_unlink_file(const char *name, int *sync_error)
+{
+	struct path path;
+	int res;
+
+	res = scst_kern_path(name, 0, &path);
+	if (res)
+		return res;
+	res = scst_unlink_path(&path, name, true, sync_error);
+	path_put(&path);
+	return res;
+}
+
 static void scst_pr_remove_file(const char *name)
 {
-	int res = scst_remove_file(name);
+	int sync_error = 0;
+	int res = scst_pr_unlink_file(name, &sync_error);
 
-	if (res && res != -ENOENT)
+	if (sync_error)
+		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - directory sync error %d",
+				 name, sync_error);
+	if (res && res != -ENOENT && res != -EMLINK)
 		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
 }
 
-/* A failed unlink must not leave a restorable reservation behind. */
-static void scst_pr_clear_file(const char *name)
+static char *scst_pr_parent_dir(const char *name)
+{
+	const char *slash = strrchr(name, '/');
+	char *dir;
+
+	if (!slash)
+		return ERR_PTR(-EINVAL);
+	dir = kstrndup(name, slash - name + 1, GFP_KERNEL);
+	return dir ? dir : ERR_PTR(-ENOMEM);
+}
+
+static int scst_pr_clear_image(struct file *file, umode_t mode)
 {
 	const size_t size = sizeof(scst_pr_empty_header);
-	struct file *file;
+	u64 header[2];
 	loff_t pos = 0;
 	int res, rc;
 
-	res = scst_remove_file(name);
-	if (!res || res == -ENOENT)
-		return;
+	if (!S_ISREG(mode) && !S_ISBLK(mode))
+		return -EINVAL;
 
-	/* Only overwrite a surviving regular file. Never create a new copy. */
-	file = scst_filp_open(name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
-	if (IS_ERR(file)) {
-		res = PTR_ERR(file);
-		if (res == -ENOENT)
-			return;
-		goto error;
-	}
-	res = -EINVAL;
-	if (!S_ISREG(file_inode(file)->i_mode))
-		goto close;
+	/* A link or device node may refer to storage that was never a PR file. */
+	res = kernel_read(file, header, sizeof(header), &pos);
+	if (res < 0)
+		return res;
+	if (res != sizeof(header) || header[0] != SCST_PR_FILE_SIGN ||
+	    header[1] != SCST_PR_FILE_VERSION)
+		return -EINVAL;
 
 	/* Publish the empty header before discarding the old records. */
+	pos = 0;
 	res = kernel_write(file, &scst_pr_empty_header, size, &pos);
+	if (S_ISBLK(mode)) {
+		/* Fixed-capacity images retain their trailing bytes. */
+		if (res != size)
+			return res < 0 ? res : -EIO;
+		return vfs_fsync(file, 0);
+	}
 	if (res != size) {
 		/*
 		 * A failed write may have left the active flags intact.
@@ -1039,30 +1073,88 @@ static void scst_pr_clear_file(const char *name)
 		 */
 		res = vfs_truncate(&file->f_path, offsetof(typeof(scst_pr_empty_header), aptpl));
 		if (res)
-			goto close;
+			return res;
 	}
 	res = vfs_truncate(&file->f_path, size);
 	rc = vfs_fsync(file, 0);
-	if (!res)
-		res = rc;
-close:
-	filp_close(file, NULL);
-	if (!res)
-		return;
-error:
-	PRINT_CRIT_ERROR("Unable to clear PR file '%s' - error %d", name, res);
+	return res ? res : rc;
+}
+
+/* After a failed update the primary unlink can be visible but not durable. */
+static int scst_pr_sync_missing_parent(const char *name)
+{
+	const char *dir = scst_pr_parent_dir(name);
+	struct path parent;
+	int res;
+
+	if (IS_ERR(dir))
+		return PTR_ERR(dir);
+	res = scst_kern_path(dir, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &parent);
+	kfree(dir);
+	if (res)
+		return res;
+	res = scst_sync_directory(&parent);
+	path_put(&parent);
+	return res;
+}
+
+static int scst_pr_clear_file(const char *name, bool may_unlink, bool sync_missing)
+{
+	struct file *file;
+	int res;
+
+	if (may_unlink) {
+		int sync_error = 0;
+
+		res = scst_pr_unlink_file(name, &sync_error);
+		if (res == -ENOENT && sync_missing)
+			sync_error = scst_pr_sync_missing_parent(name);
+		/* Reopening a removed name cannot repair a failed directory sync. */
+		if (sync_error) {
+			PRINT_CRIT_ERROR("Unable to clear PR file '%s' - directory sync error %d",
+					 name, sync_error);
+			return sync_error;
+		}
+		if (!res || res == -ENOENT)
+			return 0;
+	}
+
+	/* Follow the same path as save and load, without creating a new copy. */
+	file = scst_filp_open(name, O_RDWR | O_NONBLOCK, 0);
+	if (IS_ERR(file)) {
+		res = PTR_ERR(file);
+	} else {
+		res = scst_pr_clear_image(file, file_inode(file)->i_mode);
+		filp_close(file, NULL);
+	}
+	if (res == -ENOENT)
+		return 0;
+	if (res)
+		PRINT_CRIT_ERROR("Unable to clear PR file '%s' - error %d", name, res);
+	return res;
 }
 
 static void scst_pr_remove_device_files(struct scst_device *dev)
 {
+	const char *first = dev->pr_file_name1, *last = dev->pr_file_name;
+	int res = 0;
+
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
 
-	if (dev->pr_file_name)
-		scst_pr_clear_file(dev->pr_file_name);
-	if (dev->pr_file_name1)
-		scst_pr_clear_file(dev->pr_file_name1);
+	/*
+	 * Clear the recovery image last. An interrupted write can leave
+	 * either name pointing to unsigned data. If it cannot be removed,
+	 * the loader needs a signed empty image at the other name.
+	 */
+	if (dev->pr_loaded_from_backup)
+		swap(first, last);
+	/* Retry the primary directory sync even after reloading the backup. */
+	if (first)
+		res = scst_pr_clear_file(first, true, dev->pr_loaded_from_backup);
+	if (last)
+		scst_pr_clear_file(last, !res, false);
 
 	TRACE_EXIT();
 }
@@ -1095,7 +1187,8 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 	/* The primary and backup can have different capacities. */
 	file_size = scst_pr_read_size(dev->pr_file_name);
 	res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
-				       file_size, scst_pr_image_size, scst_pr_finish_image);
+				       file_size, scst_pr_image_size, scst_pr_finish_image,
+				       &dev->pr_loaded_from_backup);
 	if (res) {
 		PRINT_ERROR("Unable to back up PR file '%s' - error %d",
 			    dev->pr_file_name, res);
@@ -1229,6 +1322,8 @@ write_error:
 write_error_close:
 	filp_close(file, NULL);
 
+	/* A CLEAR before the next reload must preserve the backup too. */
+	dev->pr_loaded_from_backup = 1;
 	scst_pr_remove_file(dev->pr_file_name);
 	goto out;
 }
