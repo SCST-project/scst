@@ -998,10 +998,11 @@ out:
  * Toggle all non-local DLM locks with name format @fmt from NL to PR and back
  * to NL.
  */
-static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
+static bool scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 				dlm_lockspace_t *ls, const char *fmt)
 {
 	struct scst_lksb lksb;
+	bool success = true;
 	int i, res;
 	char lock_name[32];
 
@@ -1015,10 +1016,32 @@ static void scst_pr_toggle_lock(struct scst_pr_dlm_data *pr_dlm,
 		snprintf(lock_name, sizeof(lock_name), fmt, (int)pr_dlm->nodeid[i]);
 		lksb.lksb.sb_lkid = 0;
 		res = scst_dlm_lock_temp(pr_dlm, ls, &lksb, DLM_LOCK_PR, 0, lock_name);
-		if (res < 0)
+		if (res < 0) {
+			success = false;
 			PRINT_WARNING("Locking %s.%s failed (%d)",
 				      pr_dlm->dev->virt_name, lock_name, res);
+		}
 		scst_dlm_unlock_temp(pr_dlm, ls, &lksb, lock_name);
+	}
+	return success;
+}
+
+static void scst_dlm_schedule_reread(struct scst_pr_dlm_data *pr_dlm, unsigned long delay)
+{
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work, delay);
+}
+
+/*
+ * A published UA is no longer pending. Even an unchanged LVB needs
+ * another notification if a peer missed PRE or the final POST. Replay
+ * the whole handshake so the first POST also releases a waiting peer.
+ */
+static void scst_pr_toggle_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls,
+				  const char *fmt)
+{
+	if (!scst_pr_toggle_lock(pr_dlm, ls, fmt)) {
+		pr_dlm->reread_pending = true;
+		scst_dlm_schedule_reread(pr_dlm, HZ);
 	}
 }
 
@@ -1082,12 +1105,22 @@ static void scst_dlm_remove_locks(struct scst_pr_dlm_data *pr_dlm,
  * update the local state information from the DLM lock value blocks. The
  * caller must hold PR_LOCK in EX mode.
  */
-static void scst_trigger_reread_lvb(struct scst_pr_dlm_data *const pr_dlm,
-				    dlm_lockspace_t *ls)
+static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
 {
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	bool success;
+
+	/* Always send the final POST to peers that received PRE. */
+	success = scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	success &= scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+	success &= scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	pr_dlm->reread_pending = !success;
+}
+
+static void scst_trigger_reread_lvb(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+{
+	scst_dlm_notify_peers(pr_dlm, ls);
+	if (pr_dlm->reread_pending)
+		scst_dlm_schedule_reread(pr_dlm, HZ);
 }
 
 /*
@@ -1195,6 +1228,11 @@ static int scst_dlm_request_notify(struct scst_pr_dlm_data *pr_dlm, dlm_lockspac
 	snprintf(name, sizeof(name), fmt, (int)pr_dlm->local_nodeid);
 	lksb->pr_dlm = pr_dlm;
 	return scst_dlm_lock_wait(ls, mode, lksb, 0, name, bast);
+}
+
+static void scst_dlm_schedule_rearm(struct scst_pr_dlm_data *pr_dlm)
+{
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->rearm_work, 60 * HZ);
 }
 
 /* Initialize DLM lockspace. */
@@ -1329,6 +1367,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	 * lockspace that is under creation.
 	 */
 	pr_dlm->ls = ls;
+	scst_dlm_schedule_rearm(pr_dlm);
 
 out_unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
@@ -1348,7 +1387,7 @@ unlock_dlm_pr:
 	cancel_work_sync(&pr_dlm->copy_from_dlm_work);
 	cancel_work_sync(&pr_dlm->copy_to_dlm_work);
 	cancel_work_sync(&pr_dlm->lvb_upd_work);
-	cancel_work_sync(&pr_dlm->reread_lvb_work);
+	cancel_delayed_work_sync(&pr_dlm->reread_lvb_work);
 
 	release_lockspace(pr_dlm, ls);
 	goto out_unlock_ls_cr;
@@ -1383,14 +1422,14 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 
 	mutex_lock(&pr_dlm->ls_mutex);
 	if (notify) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+		scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		scst_pr_toggle_update(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 	}
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
 	if (res < 0) {
 		if (notify)
-			scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+			scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 		mutex_unlock(&pr_dlm->ls_mutex);
 		scst_dlm_unlock_temp(pr_dlm, ls, pr_lksb, PR_LOCK);
 		return;
@@ -1425,7 +1464,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
 			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 			   NULL);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_unlock_temp(pr_dlm, ls, pr_lksb, PR_LOCK);
 }
@@ -1470,8 +1509,8 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 			   NULL);
 	if (update_lvb) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+		scst_pr_toggle_update(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
+		scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_unlock_temp(pr_dlm, ls, pr_lksb, PR_LOCK);
@@ -1553,6 +1592,10 @@ static void scst_dlm_prepare_post(struct scst_pr_dlm_data *pr_dlm, struct scst_l
 	if (ls) {
 		scst_dlm_convert_notify(ls, DLM_LOCK_EX, post, scst_dlm_post_bast);
 		scst_dlm_convert_notify(ls, DLM_LOCK_NL, pre, scst_dlm_pre_bast);
+		if (post == &pr_dlm->post_upd_lksb)
+			pr_dlm->post_armed = true;
+		else
+			pr_dlm->post_join_armed = true;
 	}
 	mutex_unlock(&pr_dlm->ls_mutex);
 }
@@ -1630,14 +1673,13 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 
 unlock_pr:
 	scst_dlm_convert_notify(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb, scst_dlm_post_bast);
+	pr_dlm->post_join_armed = false;
 
 	PRINT_INFO("Finished copying PR state to the DLM");
 
 	scst_dlm_update_nodeids(pr_dlm);
 
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	scst_trigger_reread_lvb(pr_dlm, ls);
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
@@ -1661,7 +1703,7 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 				struct scst_pr_dlm_data, copy_from_dlm_work);
 	struct scst_device *dev = pr_dlm->dev;
 	dlm_lockspace_t *ls;
-	int res = -ENOENT;
+	int res;
 	bool modified_lvb = false;
 
 	mutex_lock(&pr_dlm->ls_mutex);
@@ -1690,25 +1732,62 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 
 unlock_pr:
 	scst_dlm_convert_notify(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
+	pr_dlm->post_armed = false;
 
 	scst_dlm_update_nodeids(pr_dlm);
 
-unlock_ls:
-	mutex_unlock(&pr_dlm->ls_mutex);
-
 	if (res == -EINVAL)
 		queue_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work);
-	else if (modified_lvb)
-		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
+	else if (modified_lvb) {
+		pr_dlm->reread_pending = true;
+		scst_dlm_schedule_reread(pr_dlm, 0);
+	}
+
+unlock_ls:
+	mutex_unlock(&pr_dlm->ls_mutex);
+}
+
+enum scst_dlm_update {
+	SCST_DLM_REREAD,
+	SCST_DLM_REPAIR,
+	SCST_DLM_REARM,
+};
+
+/*
+ * DLM can remember a blocking notification even when it could not
+ * allocate the callback. Another PR request then produces no BAST.
+ * Renew the current EX grant to reset that state without advancing the
+ * handshake. PR_LOCK excludes senders even if a lost completion forces
+ * us to replace the grant.
+ */
+static void scst_dlm_rearm_pair(dlm_lockspace_t *ls, struct scst_lksb *pre,
+				struct scst_lksb *post, bool post_armed)
+{
+	struct scst_lksb *lock = post_armed ? post : pre;
+	void (*bast)(void *arg, int mode) = post_armed ? scst_dlm_post_bast : scst_dlm_pre_bast;
+
+	/* A rejected conversion leaves EX intact until the next refresh. */
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_EX, lock, DLM_LKF_CONVERT, NULL, bast) < 0 &&
+	    !lock->lksb.sb_lkid)
+		scst_dlm_convert_notify(ls, DLM_LOCK_EX, lock, bast);
+}
+
+static void scst_dlm_rearm_notify(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+{
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	scst_dlm_rearm_pair(ls, &pr_dlm->pre_upd_lksb, &pr_dlm->post_upd_lksb,
+			    pr_dlm->post_armed);
+	scst_dlm_rearm_pair(ls, &pr_dlm->pre_join_lksb, &pr_dlm->post_join_lksb,
+			    pr_dlm->post_join_armed);
 }
 
 /*
  * A peer holding PR_LOCK may be waiting for our pre-update worker to
  * downgrade its lock. Keep ls_mutex available to that worker while we
- * wait. Cleanup cancels both work items synchronously before releasing
+ * wait. Cleanup cancels all update work synchronously before releasing
  * the lockspace, but may have detached it by the time we get PR_LOCK.
  */
-static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
+static void scst_dlm_run_update(struct scst_pr_dlm_data *pr_dlm, enum scst_dlm_update action)
 {
 	struct scst_lksb lksb = {};
 	dlm_lockspace_t *ls;
@@ -1716,6 +1795,8 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 
 	mutex_lock(&pr_dlm->ls_mutex);
 	ls = pr_dlm->ls;
+	if (ls && action == SCST_DLM_REARM)
+		scst_dlm_schedule_rearm(pr_dlm);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	if (!ls)
 		return;
@@ -1724,14 +1805,18 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 	if (res >= 0) {
 		mutex_lock(&pr_dlm->ls_mutex);
 		if (pr_dlm->ls == ls) {
-			if (reread)
+			if (action == SCST_DLM_REREAD)
 				scst_trigger_reread_lvb(pr_dlm, ls);
+			else if (action == SCST_DLM_REARM)
+				scst_dlm_rearm_notify(pr_dlm, ls);
 			else
 				scst_trigger_lvb_update(pr_dlm, ls);
 		}
 		mutex_unlock(&pr_dlm->ls_mutex);
 	}
 	scst_dlm_unlock_temp(pr_dlm, ls, &lksb, PR_LOCK);
+	if (action == SCST_DLM_REREAD && res < 0)
+		scst_dlm_schedule_reread(pr_dlm, HZ);
 }
 
 /* Tell other nodes to refresh their local state from the lock value blocks. */
@@ -1739,9 +1824,17 @@ SCST_KUNIT_VISIBLE
 void scst_reread_lvb_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
-				struct scst_pr_dlm_data, reread_lvb_work);
+				struct scst_pr_dlm_data, reread_lvb_work.work);
 
-	scst_dlm_notify_peers(pr_dlm, true);
+	scst_dlm_run_update(pr_dlm, SCST_DLM_REREAD);
+}
+
+static void scst_dlm_rearm_work(struct work_struct *work)
+{
+	struct scst_pr_dlm_data *pr_dlm = container_of(work, struct scst_pr_dlm_data,
+						      rearm_work.work);
+
+	scst_dlm_run_update(pr_dlm, SCST_DLM_REARM);
 }
 
 /* Tell other nodes to update the DLM lock value blocks. */
@@ -1750,7 +1843,7 @@ static void scst_lvb_upd_work(struct work_struct *work)
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, lvb_upd_work);
 
-	scst_dlm_notify_peers(pr_dlm, false);
+	scst_dlm_run_update(pr_dlm, SCST_DLM_REPAIR);
 }
 
 SCST_KUNIT_VISIBLE
@@ -1790,7 +1883,8 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->copy_from_dlm_work, scst_copy_from_dlm_work);
 	INIT_WORK(&pr_dlm->copy_to_dlm_work, scst_copy_to_dlm_work);
 	INIT_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
-	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
+	INIT_DELAYED_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
+	INIT_DELAYED_WORK(&pr_dlm->rearm_work, scst_dlm_rearm_work);
 	pr_dlm->latest_lscr_attempt = jiffies - 100 * HZ;
 
 	pr_dlm->cl_dev_id = kstrdup(cl_dev_id, GFP_KERNEL);
@@ -1835,6 +1929,15 @@ static bool scst_dlm_try_cleanup(struct scst_pr_dlm_data *pr_dlm, struct scst_lk
 	if (scst_dlm_lock_temp(pr_dlm, ls, pr_lksb, DLM_LOCK_EX, 0, PR_LOCK))
 		return false;
 	mutex_lock(&pr_dlm->ls_mutex);
+
+	if (pr_dlm->reread_pending)
+		scst_dlm_notify_peers(pr_dlm, ls);
+	if (pr_dlm->reread_pending) {
+		/* Let the peer renew its grant or detach before the next attempt. */
+		mutex_unlock(&pr_dlm->ls_mutex);
+		scst_dlm_unlock_temp(pr_dlm, ls, pr_lksb, PR_LOCK);
+		return false;
+	}
 	return true;
 }
 
@@ -1873,8 +1976,9 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		if (pr_dlm->to_wq)
 			cancel_work_sync(&pr_dlm->copy_to_dlm_work);
 		if (pr_dlm->upd_wq) {
+			cancel_delayed_work_sync(&pr_dlm->rearm_work);
 			cancel_work_sync(&pr_dlm->lvb_upd_work);
-			cancel_work_sync(&pr_dlm->reread_lvb_work);
+			cancel_delayed_work_sync(&pr_dlm->reread_lvb_work);
 		}
 		release_lockspace(pr_dlm, ls);
 	} else {

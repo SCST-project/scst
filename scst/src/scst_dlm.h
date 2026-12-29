@@ -101,7 +101,14 @@ struct scst_pr_dlm_data {
 	struct work_struct copy_from_dlm_work;
 	struct work_struct copy_to_dlm_work;
 	struct work_struct lvb_upd_work;
-	struct work_struct reread_lvb_work;
+	struct delayed_work reread_lvb_work;
+	struct delayed_work rearm_work;
+
+	/* Protected by ls_mutex. Each handshake keeps either PRE or POST armed. */
+	bool post_armed;
+	bool post_join_armed;
+	/* Cleanup takes over the last notification. */
+	bool reread_pending;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and

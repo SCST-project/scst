@@ -245,14 +245,14 @@ static void scst_dlm_reread_after_peer_update(struct kunit *test)
 	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
 	dlm_assert_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
 
-	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	scst_reread_lvb_work(&dlm->reread_lvb_work.work);
 	KUNIT_EXPECT_EQ(test, f->toggles, 3);
 
 	/* Teardown won PR_LOCK. Do not notify peers after detachment. */
 	f->detach = true;
 	f->downgraded = false;
 	f->toggles = 0;
-	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	scst_reread_lvb_work(&dlm->reread_lvb_work.work);
 	KUNIT_EXPECT_EQ(test, f->toggles, 0);
 	KUNIT_EXPECT_TRUE(test, f->downgraded);
 	mutex_destroy(&dlm->ls_mutex);
