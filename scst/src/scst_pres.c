@@ -618,7 +618,7 @@ void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *re
 		 key, asc, ascq, debug_transport_id_to_initiator_name(reg->transport_id),
 		 reg->rel_tgt_id, reg, tgt_dev, be64_to_cpu(reg->key));
 
-	if (tgt_dev)
+	if (tgt_dev && !test_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags))
 		scst_pr_set_ua(tgt_dev, key, asc, ascq);
 	else
 		dev->cl_ops->pr_reg_queue_rem_ua(dev, reg, key, asc, ascq);
@@ -1391,10 +1391,21 @@ int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev)
 	if (!tgt_dev->sess->transport_id)
 		goto out;
 
+	if (dev->pr_dlm)
+		set_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags);
+
 	scst_pr_write_lock(dev);
 
 	reg = scst_pr_find_reg(dev, transport_id, rel_tgt_id);
 	if (reg && !reg->tgt_dev) {
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+		if (dev->pr_dlm && reg->next_rem_ua_idx) {
+			/* Keep imports from acknowledging UAs while we wait for PR_LOCK. */
+			scst_pr_write_unlock(dev);
+			res = scst_dlm_login_uas(tgt_dev);
+			goto out;
+		}
+#endif
 		TRACE_PR("Assigning reg %s/%d (%p) to tgt_dev %p (dev %s)",
 			 debug_transport_id_to_initiator_name(transport_id),
 			 rel_tgt_id, reg, tgt_dev, dev->virt_name);
@@ -1407,6 +1418,15 @@ int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev)
 out:
 	TRACE_EXIT_RES(res);
 	return res;
+}
+
+/* Called under scst_mutex */
+void scst_pr_finish_tgt_dev(struct scst_tgt_dev *tgt_dev)
+{
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	if (test_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags))
+		scst_dlm_finish_login(tgt_dev);
+#endif
 }
 
 /* Called under scst_mutex */

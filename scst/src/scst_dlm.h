@@ -115,6 +115,11 @@ struct scst_pr_dlm_data {
 	/* Nexus that acquired the reservation with RESERVE. Protected by dev_pr_mutex. */
 	struct scst_dev_registrant *reserve_issuer;
 
+	/* Local UA destination during LUN setup. Protected by dev_pr_mutex. */
+	struct scst_tgt_dev *login_tgt_dev;
+	/* Unacknowledged slot contents for this login only. */
+	struct list_head login_uas;
+
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
 };

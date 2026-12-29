@@ -115,7 +115,11 @@ struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, con
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
 
+int scst_dlm_login_uas(struct scst_tgt_dev *tgt_dev);
+void scst_dlm_finish_login(struct scst_tgt_dev *tgt_dev);
+void scst_pr_set_login_tgt_dev(struct scst_device *dev, struct scst_tgt_dev *tgt_dev);
 int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev);
+void scst_pr_finish_tgt_dev(struct scst_tgt_dev *tgt_dev);
 void scst_pr_clear_tgt_dev(struct scst_tgt_dev *tgt_dev);
 
 bool scst_pr_crh_case(struct scst_cmd *cmd);
