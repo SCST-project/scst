@@ -56,6 +56,7 @@
 #include "scst_priv.h"
 #include "scst_pres.h"
 #include "scst_pres_test.h"
+#include "scst_dlm.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -475,6 +476,11 @@ void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant
 		 reg, dev->virt_name, reg->tgt_dev);
 }
 
+static bool scst_pr_tid_fits(const struct scst_device *dev, const u8 *tid)
+{
+	return !dev->pr_dlm || scst_dlm_tid_fits(scst_tid_size(tid));
+}
+
 /* Must be called under dev_pr_mutex */
 struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   const u8 *transport_id,
@@ -485,6 +491,8 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
 	if (WARN_ON_ONCE(!dev || !transport_id))
+		return NULL;
+	if (!scst_pr_tid_fits(dev, transport_id))
 		return NULL;
 
 	TRACE_ENTRY();
@@ -908,7 +916,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 			scst_pr_remove_registrants(dev);
 			list_splice_init(&previous, &dev->dev_registrants_list);
 			dev->pr_is_set = was_reserved;
-			res = -ENOMEM;
+			res = scst_pr_tid_fits(dev, tid) ? -ENOMEM : -E2BIG;
 			goto out_close;
 		}
 
@@ -954,7 +962,8 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 		dev->pr_loaded_from_backup = 0;
 		goto out_dump;
 	}
-	if (res == -ENOMEM)
+	/* A valid primary that cannot fit in the cluster must not select an older backup. */
+	if (res == -ENOMEM || res == -E2BIG)
 		goto out;
 
 	rc = res;
@@ -1448,6 +1457,17 @@ void scst_pr_clear_tgt_dev(struct scst_tgt_dev *tgt_dev)
 	TRACE_EXIT();
 }
 
+static int scst_pr_registration_error(struct scst_cmd *cmd, const u8 *tid)
+{
+	if (!scst_pr_tid_fits(cmd->dev, tid)) {
+		/* INSUFFICIENT REGISTRATION RESOURCES. Retrying cannot enlarge an LVB. */
+		scst_set_cmd_error(cmd, ILLEGAL_REQUEST, 0x55, 0x04);
+		return -E2BIG;
+	}
+	scst_set_busy(cmd);
+	return -ENOMEM;
+}
+
 /* Called with dev_pr_mutex locked. Might also be called under scst_mutex2. */
 static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_tgt_id,
 					   u8 *buffer, int buffer_size,
@@ -1506,21 +1526,22 @@ static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_t
 			 */
 			spin_lock_bh(&dev->dev_lock);
 			list_for_each_entry(t, &dev->dev_tgt_dev_list, dev_tgt_dev_list_entry) {
+				const u8 *tid = t->sess->transport_id;
+
 				/*
 				 * We must go over all matching tgt_devs and
 				 * register them on the requested rel_tgt_id
 				 */
-				if (!tid_equal(t->sess->transport_id, transport_id))
+				if (!tid_equal(tid, transport_id))
 					continue;
 
-				reg = scst_pr_find_reg(dev, t->sess->transport_id, rel_tgt_id);
+				reg = scst_pr_find_reg(dev, tid, rel_tgt_id);
 				if (!reg) {
-					reg = scst_pr_add_registrant(dev, t->sess->transport_id,
-								     rel_tgt_id, action_key, true);
+					reg = scst_pr_add_registrant(dev, tid, rel_tgt_id,
+								     action_key, true);
 					if (!reg) {
+						res = scst_pr_registration_error(cmd, tid);
 						spin_unlock_bh(&dev->dev_lock);
-						scst_set_busy(cmd);
-						res = -ENOMEM;
 						goto out;
 					}
 				} else if (reg->key != action_key) {
@@ -1547,8 +1568,7 @@ static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_t
 				reg = scst_pr_add_registrant(dev, transport_id, rel_tgt_id,
 							     action_key, false);
 				if (!reg) {
-					scst_set_busy(cmd);
-					res = -ENOMEM;
+					res = scst_pr_registration_error(cmd, transport_id);
 					goto out;
 				}
 			}
@@ -1665,8 +1685,7 @@ static int scst_pr_register_on_tgt_id(struct scst_cmd *cmd, const u16 rel_tgt_id
 		reg = scst_pr_add_registrant(cmd->dev, cmd->sess->transport_id, rel_tgt_id,
 					     action_key, false);
 		if (!reg) {
-			res = -ENOMEM;
-			scst_set_busy(cmd);
+			res = scst_pr_registration_error(cmd, cmd->sess->transport_id);
 			goto out;
 		}
 
@@ -2069,7 +2088,7 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 		reg_move = scst_pr_add_registrant(dev, transport_id_move, rel_tgt_id_move,
 						  action_key, false);
 		if (!reg_move) {
-			scst_set_busy(cmd);
+			scst_pr_registration_error(cmd, transport_id_move);
 			goto out;
 		}
 	} else if (reg_move->key != action_key) {
@@ -3076,6 +3095,10 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 			reg = scst_pr_parse_registrant(line, &regs, &holder);
 			if (IS_ERR(reg)) {
 				res = PTR_ERR(reg);
+				goto out_unlock;
+			}
+			if (!scst_pr_tid_fits(dev, reg->transport_id)) {
+				res = -E2BIG;
 				goto out_unlock;
 			}
 			nr_regs++;

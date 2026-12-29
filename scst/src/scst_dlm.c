@@ -385,21 +385,6 @@ int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, in
 	return scst_dlm_lock_wait_timeout(ls, mode, lksb, flags, name, bast, 60 * HZ);
 }
 
-/* Number of persistent reservation registrants. */
-static u32 scst_pr_num_regs(struct scst_device *dev)
-{
-	struct scst_dev_registrant *reg;
-	u32 num_regs = 0;
-
-	lockdep_assert_pr_read_lock_held(dev);
-
-	list_for_each_entry(reg, &dev->dev_registrants_list,
-			    dev_registrants_list_entry)
-		num_regs++;
-
-	return num_regs;
-}
-
 /* DLM-specific registrant initialization. */
 static void scst_dlm_pr_init_reg(struct scst_device *dev,
 				 struct scst_dev_registrant *reg)
@@ -521,7 +506,7 @@ static int scst_dlm_prepare_regs(struct scst_device *dev, const struct pr_lvb *l
 		const struct pr_reg_lvb *src = slot->lvb;
 		u16 id = be16_to_cpu(src->rel_tgt_id);
 
-		if (scst_tid_size(src->tid) > sizeof(src->tid))
+		if (!scst_dlm_tid_fits(scst_tid_size(src->tid)))
 			return -EINVAL;
 		if (src->is_holder)
 			holders++;
@@ -538,7 +523,8 @@ static int scst_dlm_prepare_regs(struct scst_device *dev, const struct pr_lvb *l
 		 */
 		slot->old = scst_pr_find_reg(dev, src->tid, id);
 		if (slot->old && slot->old->key == src->key &&
-		    slot->old->transport_id[0] == src->tid[0])
+		    slot->old->transport_id[0] == src->tid[0] &&
+		    scst_dlm_tid_fits(scst_tid_size(slot->old->transport_id)))
 			continue;
 
 		slot->replacement = scst_pr_prepare_registrant(src->tid, id, src->key, GFP_KERNEL);
@@ -840,7 +826,7 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
  */
-static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+static int scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
@@ -848,7 +834,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	struct scst_dev_registrant *reg;
 	struct scst_dlm_rem_ua *ua;
 	char reg_name[32];
-	u32 nr_registrants, tid_size;
+	u32 nr_registrants = 0, tid_size;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 
@@ -856,7 +842,18 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 
 	scst_pr_write_lock(dev);
 
-	nr_registrants = scst_pr_num_regs(dev);
+	/* A new lockspace may inherit registrations made outside cluster mode. */
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		tid_size = scst_tid_size(reg->transport_id);
+		if (!scst_dlm_tid_fits(tid_size)) {
+			PRINT_ERROR("%s: %u-byte TransportID exceeds the DLM limit of %zu bytes",
+				    dev->virt_name, tid_size, sizeof(reg_lvb->tid));
+			scst_pr_write_unlock(dev);
+			return -E2BIG;
+		}
+		nr_registrants++;
+	}
+
 	lvb->version = 1;
 	lvb->pr_is_set = dev->pr_is_set;
 	lvb->pr_type = dev->pr_type;
@@ -911,18 +908,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			reg_lvb->is_holder = dev->pr_holder == reg;
 			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
 			tid_size = scst_tid_size(reg->transport_id);
-/* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
-#if 0
-			PRINT_INFO("Copying transport ID into %s." PR_REG_LOCK
-				   " (len %d)", dev->virt_name, reg->dlm_idx,
-				   tid_size);
-			print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16,
-				       1, reg->transport_id, tid_size, 1);
-#endif
-			if (WARN(tid_size > sizeof(reg_lvb->tid),
-				 "tid_size %d > %zd\n", tid_size,
-				 sizeof(reg_lvb->tid)))
-				tid_size = sizeof(reg_lvb->tid);
 			memcpy(reg_lvb->tid, reg->transport_id, tid_size);
 
 			/*
@@ -966,6 +951,17 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	}
 
 	scst_pr_write_unlock(dev);
+	return 0;
+}
+
+/* Return a live member's data lock to CR without publishing a partial image. */
+static void scst_dlm_write_data(struct scst_device *dev, dlm_lockspace_t *ls, bool update)
+{
+	int flags = DLM_LKF_CONVERT;
+
+	if (!update || !scst_copy_to_dlm(dev, ls))
+		flags |= DLM_LKF_VALBLK;
+	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &dev->pr_dlm->data_lksb, flags, PR_DATA_LOCK, NULL);
 }
 
 /*
@@ -1355,8 +1351,8 @@ static int scst_dlm_join_data(struct scst_device *dev, dlm_lockspace_t *ls)
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 	if (!(pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) && lvb->version == 0) {
 		/* Only a new resource can seed the lockspace from this node. */
-		scst_copy_to_dlm(dev, ls);
-		return scst_dlm_downgrade_data(pr_dlm, ls, true);
+		res = scst_copy_to_dlm(dev, ls);
+		return scst_dlm_downgrade_data(pr_dlm, ls, !res) ?: res;
 	}
 
 	res = scst_copy_from_dlm(dev, ls, &modified);
@@ -1673,10 +1669,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 	if (!pr_lksb->pr_dlm)
 		return;
 
-	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_write_data(dev, ls, true);
 	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	scst_dlm_unlock_command(pr_dlm);
 }
@@ -1714,11 +1707,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 	update_lvb = (be32_to_cpu(lvb->reserved_by_nodeid) !=
 		      pr_dlm->reserved_by_nodeid);
 
-	if (update_lvb)
-		scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_write_data(dev, ls, update_lvb);
 	if (update_lvb) {
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
@@ -1855,10 +1844,7 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 		PRINT_INFO("%s.%s LVB not valid\n", dev->virt_name,
 			   PR_DATA_LOCK);
 
-	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_write_data(dev, ls, true);
 
 unlock_pr:
 	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb.lksb,

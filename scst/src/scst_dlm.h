@@ -170,6 +170,11 @@ struct pr_reg_lvb {
 	u8	pad[2];
 };
 
+static inline bool scst_dlm_tid_fits(u32 size)
+{
+	return size <= sizeof_field(struct pr_reg_lvb, tid);
+}
+
 /**
  * struct dlm_ua_lvb - PR_REG_UA_LOCK LVB data format
  * @key:	sense key
