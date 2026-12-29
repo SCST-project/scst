@@ -378,6 +378,27 @@ int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, in
 	return !bast && mode != DLM_LOCK_CR ? -ETIMEDOUT : 0;
 }
 
+/*
+ * A rejected conversion leaves the PW grant in place. A peer can take
+ * PR_LOCK as soon as we release it and then block on that grant. Finish
+ * the conversion here, including any pending LVB write, before handoff.
+ */
+static void scst_dlm_downgrade(dlm_lockspace_t *ls, struct scst_lksb *lksb,
+			       const char *name, bool publish)
+{
+	int flags = DLM_LKF_CONVERT | (publish ? DLM_LKF_VALBLK : 0);
+
+	for (;;) {
+		int res = scst_dlm_lock_wait(ls, DLM_LOCK_CR, lksb, flags, name, NULL);
+
+		if (res >= 0)
+			return;
+		PRINT_WARNING("Retrying CR conversion for %08x (res=%d)",
+			      lksb->lksb.sb_lkid, res);
+		schedule_timeout_uninterruptible(HZ / 10);
+	}
+}
+
 /* Number of persistent reservation registrants. */
 static u32 scst_pr_num_regs(struct scst_device *dev)
 {
@@ -1311,9 +1332,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 		goto release_lockspace;
 	}
 
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 
 	if (res == -EINVAL)
 		scst_trigger_lvb_update(pr_dlm, ls);
@@ -1422,9 +1441,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 		return;
 
 	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
@@ -1470,9 +1487,7 @@ static void scst_dlm_res_unlock(struct scst_device *dev,
 	scst_pr_read_unlock(dev);
 	if (update_lvb)
 		scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	if (update_lvb) {
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
@@ -1620,9 +1635,7 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 			   PR_DATA_LOCK);
 
 	scst_copy_to_dlm(dev, ls);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 
 unlock_pr:
 	scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_join_lksb, DLM_LOCK_NL,
@@ -1679,12 +1692,10 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 		PRINT_WARNING("%s.%s has an invalid lock value block",
 			      dev->virt_name, PR_DATA_LOCK);
 		res = -EINVAL;
-		goto unlock_pr;
+	} else {
+		res = scst_copy_from_dlm(dev, ls, &modified_lvb);
 	}
-	res = scst_copy_from_dlm(dev, ls, &modified_lvb);
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-			   NULL);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, !res);
 
 unlock_pr:
 	scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_upd_lksb, DLM_LOCK_NL,
