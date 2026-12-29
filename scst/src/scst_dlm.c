@@ -66,7 +66,7 @@ static void scst_dlm_post_ast(void *astarg);
 static struct scst_dlm_rem_ua *scst_dlm_alloc_rem_ua(void);
 static void scst_dlm_free_rem_ua(struct scst_dlm_rem_ua *ua);
 static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua);
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
+static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
 					dlm_lockspace_t *ls,
 					struct scst_dev_registrant *reg,
 					struct scst_dlm_rem_ua *ua);
@@ -621,13 +621,9 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 				ua = list_first_entry(&reg->pending_rem_ua_list,
 						      struct scst_dlm_rem_ua, rem_ua_list_entry);
 
-				list_del_init(&ua->rem_ua_list_entry);
-
-				/*
-				 * Create new lock, add the entry to sent_rem_ua_list and increment
-				 * next_rem_ua_idx.
-				 */
-				scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua);
+				/* Keep this UA and its successors queued on failure. */
+				if (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua))
+					break;
 			}
 
 			/*
@@ -1760,10 +1756,10 @@ static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua)
 /*
  * scst_dlm_pr_reg_send_rem_ua - send a unit attention to the registrant on a remote node
  *
- * This will create a lock containing the necessary UA information, increment next_rem_ua_idx and
- * add the struct scst_dlm_rem_ua to the registrant's sent_rem_ua_list.
+ * Move the UA to the sent list only after publishing its LVB. A failed
+ * attempt leaves it on the pending list for the next update.
  */
-static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
+static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
 					struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua)
 {
 	char reg_ua_name[32];
@@ -1777,14 +1773,14 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	/* Always create a new lock. */
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_NL, &ua->lksb, 0, reg_ua_name, NULL) < 0) {
 		PRINT_ERROR("Failed to lock (NL) %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
+		goto failed;
 	}
 
 	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 			       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 			       reg_ua_name, NULL) < 0) {
 		PRINT_ERROR("Failed to lock %s.%s", dev->virt_name, reg_ua_name);
-		goto out;
+		goto failed;
 	}
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
@@ -1795,14 +1791,20 @@ static void scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t
 	ua_lvb->asc = ua->asc;
 	ua_lvb->ascq = ua->ascq;
 
-	scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb,
-			   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-			   reg_ua_name, NULL);
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_CR, &ua->lksb, DLM_LKF_CONVERT | DLM_LKF_VALBLK,
+			       reg_ua_name, NULL) < 0) {
+		PRINT_ERROR("Failed to publish %s.%s", dev->virt_name, reg_ua_name);
+		goto failed;
+	}
 	reg->next_rem_ua_idx++;
-	list_add_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
-
-out:
+	list_move_tail(&ua->rem_ua_list_entry, &reg->sent_rem_ua_list);
 	TRACE_EXIT();
+	return true;
+
+failed:
+	scst_dlm_rm_rem_ua_ls(ls, ua);
+	TRACE_EXIT();
+	return false;
 }
 
 /*
