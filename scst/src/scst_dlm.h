@@ -124,6 +124,8 @@ struct scst_pr_dlm_data {
 
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
+	/* A registration LVB acknowledged UAs since the last peer reread. Protected by ls_mutex. */
+	bool ua_ack_pending;
 };
 
 /**
