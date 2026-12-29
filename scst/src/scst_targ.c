@@ -43,6 +43,7 @@
 #include "scst_local_cmd.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 #include "scst_targ_test.h"
 
 #ifndef SCST_KUNIT_ENABLED
@@ -2349,6 +2350,17 @@ int __scst_check_local_events(struct scst_cmd *cmd, bool preempt_tests_only)
 	 */
 	if (unlikely(dev->dev_double_ua_possible))
 		cmd->double_ua_possible = 1;
+
+	/* Even a cached absence of a reservation can be out of date. */
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		const int allowed = SCST_REG_RESERVE_ALLOWED | SCST_WRITE_EXCL_ALLOWED |
+				    SCST_EXCL_ACCESS_ALLOWED;
+
+		if ((cmd->op_flags & allowed) != allowed) {
+			scst_set_busy(cmd);
+			goto out_complete;
+		}
+	}
 
 	/* Reserve check before Unit Attention */
 	if (unlikely(scst_is_not_reservation_holder(dev, tgt_dev->sess))) {

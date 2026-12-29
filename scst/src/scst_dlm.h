@@ -99,7 +99,7 @@ struct scst_pr_dlm_data {
 	struct work_struct pre_upd_work;
 	struct work_struct copy_from_dlm_work;
 	struct work_struct copy_to_dlm_work;
-	struct work_struct lvb_upd_work;
+	struct delayed_work lvb_upd_work;
 	struct work_struct reread_lvb_work;
 
 	/*
@@ -121,7 +121,19 @@ struct scst_pr_dlm_data {
 	u32 reserved_by_nodeid;
 	/* A registration LVB acknowledged UAs since the last peer reread. Protected by ls_mutex. */
 	bool ua_ack_pending;
+	/*
+	 * A failed peer update invalidates both PR and SPC-2 command checks.
+	 * Linux 3.18 requires a native word for smp_load_acquire() and smp_store_release().
+	 */
+	unsigned int import_pending;
 };
+
+/* Cluster activation and teardown suspend command execution. */
+static inline bool scst_dlm_import_pending(const struct scst_device *dev)
+{
+	/* Pair with scst_dlm_import_complete() before testing the reservation flags. */
+	return dev->pr_dlm && smp_load_acquire(&dev->pr_dlm->import_pending);
+}
 
 /**
  * struct pr_lvb - PR_DATA_LOCK LVB data format

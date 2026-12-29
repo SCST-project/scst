@@ -546,6 +546,9 @@ static int scst_dlm_downgrade_data(struct scst_pr_dlm_data *pr_dlm, dlm_lockspac
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_CR, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | (publish ? DLM_LKF_VALBLK : 0),
 				 PR_DATA_LOCK, NULL);
+	/* Never leave a live member blocking the next writer in PW. */
+	if (res && pr_dlm->ls)
+		scst_dlm_remove_lock(ls, &pr_dlm->data_lksb, PR_DATA_LOCK);
 	/* Reserve -EINVAL for corrupt data that a peer may be able to repair. */
 	return res == -EINVAL ? -EIO : res;
 }
@@ -1319,6 +1322,35 @@ static int scst_dlm_release_lockspace(dlm_lockspace_t *ls, const char *cl_dev_id
 	return res;
 }
 
+static int scst_dlm_read_data(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls,
+			      bool *modified)
+{
+	struct scst_lksb *data = &pr_dlm->data_lksb;
+	struct scst_dlm_waiter *waiter = NULL;
+	int res;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	if (data->lksb.sb_lkid) {
+		res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, data, DLM_LKF_CONVERT | DLM_LKF_VALBLK,
+					 PR_DATA_LOCK, NULL);
+	} else {
+		/* A failed downgrade dropped the lock. Isolate each new request from late ASTs. */
+		res = scst_dlm_acquire_waiter(pr_dlm, ls, DLM_LOCK_PW, PR_DATA_LOCK, &waiter);
+	}
+	if (res < 0)
+		return res == -EINVAL ? -EIO : res;
+
+	if (waiter) {
+		data->lksb.sb_lkid = waiter->lock.lksb.sb_lkid;
+		data->lksb.sb_flags = waiter->lock.lksb.sb_flags;
+		memcpy(pr_dlm->lvb, waiter->lvb, sizeof(pr_dlm->lvb));
+	}
+	/* Every exit converts the lock with the embedded block or drains it. */
+	res = scst_copy_from_dlm(pr_dlm->dev, ls, modified);
+	kfree(waiter);
+	return res;
+}
+
 /*
  * Enter with PR_DATA_LOCK in CR mode and keep PR_LOCK until we have
  * imported the repair. A responder may leave before its queued reread.
@@ -1330,14 +1362,26 @@ static int scst_dlm_repair_data(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 	scst_trigger_lvb_update(pr_dlm, ls);
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
-	if (res < 0)
-		return res;
-	res = scst_copy_from_dlm(pr_dlm->dev, ls, &modified);
+	res = scst_dlm_read_data(pr_dlm, ls, &modified);
 	if (!res && modified)
 		scst_trigger_reread_lvb(pr_dlm, ls);
 	return res;
+}
+
+static void scst_dlm_import_failed(struct scst_pr_dlm_data *pr_dlm, int res)
+{
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	/* Stop serving the old state before acknowledging the peer update. */
+	smp_store_release(&pr_dlm->import_pending, true);
+	PRINT_WARNING("%s: failed to import PR state (%d), retrying", pr_dlm->dev->virt_name, res);
+	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work, HZ);
+}
+
+static void scst_dlm_import_complete(struct scst_pr_dlm_data *pr_dlm)
+{
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	/* Publish the new SPC-2 holder and PR state to lockless command checks. */
+	smp_store_release(&pr_dlm->import_pending, false);
 }
 
 /* Start with PR_DATA_LOCK in PW mode. Drop to CR while peers publish their copy. */
@@ -1587,7 +1631,7 @@ static int scst_dlm_join(struct scst_device *dev)
 
 	cancel_work_sync(&pr_dlm->copy_from_dlm_work);
 	cancel_work_sync(&pr_dlm->copy_to_dlm_work);
-	cancel_work_sync(&pr_dlm->lvb_upd_work);
+	cancel_delayed_work_sync(&pr_dlm->lvb_upd_work);
 	cancel_work_sync(&pr_dlm->reread_lvb_work);
 
 	scst_dlm_release_waiters(pr_dlm, ls);
@@ -1631,6 +1675,11 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 
 	mutex_lock(&pr_dlm->ls_mutex);
 	pr_dlm->command = waiter;
+	/* A peer update may have failed while this command waited for PR_LOCK. */
+	if (pr_dlm->import_pending) {
+		scst_dlm_unlock_command(pr_dlm);
+		return;
+	}
 	if (notify) {
 		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
@@ -1650,11 +1699,6 @@ static void scst_dlm_pr_write_lock(struct scst_device *dev,
 				   struct scst_lksb *pr_lksb)
 {
 	scst_dlm_lock_command(dev, pr_lksb, true);
-	/*
-	 * Note: invoking scst_copy_from_dlm(dev) here is not necessary
-	 * because that function is already invoked after joining the
-	 * lockspace and from inside post_bast().
-	 */
 	scst_pr_write_lock(dev);
 }
 
@@ -1827,6 +1871,9 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 		goto unlock_ls;
 	scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->pre_join_lksb,
 			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
+	/* Let another member supply the repair while our local copy is stale. */
+	if (pr_dlm->import_pending)
+		goto unlock_pr;
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
@@ -1860,10 +1907,27 @@ unlock_pr:
 	 * Serialize our notification with the next command via the reread
 	 * worker instead of waiting for peer locks under ls_mutex alone.
 	 */
-	queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
+	if (!pr_dlm->import_pending)
+		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
+}
+
+/* The peer holds PR_LOCK until we drop our post-update lock. */
+static void scst_dlm_import_update(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+{
+	bool modified = false;
+	int res;
+
+	res = scst_dlm_read_data(pr_dlm, ls, &modified);
+	if (res) {
+		scst_dlm_import_failed(pr_dlm, res);
+		return;
+	}
+	scst_dlm_import_complete(pr_dlm);
+	if (modified)
+		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
 }
 
 /*
@@ -1880,10 +1944,7 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
 				struct scst_pr_dlm_data, copy_from_dlm_work);
-	struct scst_device *dev = pr_dlm->dev;
 	dlm_lockspace_t *ls;
-	int res = -ENOENT;
-	bool modified_lvb = false;
 
 	mutex_lock(&pr_dlm->ls_mutex);
 	ls = pr_dlm->ls;
@@ -1891,17 +1952,8 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 		goto unlock_ls;
 	scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->pre_upd_lksb,
 			   DLM_LKF_CONVERT, NULL, scst_dlm_pre_bast);
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
-				 NULL);
-	if (res < 0) {
-		PRINT_WARNING("dlm_lock(%s.%s) returned %d", dev->virt_name,
-			      PR_DATA_LOCK, res);
-		goto unlock_pr;
-	}
-	res = scst_copy_from_dlm(dev, ls, &modified_lvb);
+	scst_dlm_import_update(pr_dlm, ls);
 
-unlock_pr:
 	dlm_lock(ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb.lksb,
 		 DLM_LKF_CONVERT, NULL, 0, 0, scst_dlm_post_ast,
 		      &pr_dlm->post_upd_lksb, scst_dlm_post_bast);
@@ -1910,11 +1962,6 @@ unlock_pr:
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
-
-	if (res == -EINVAL)
-		queue_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work);
-	else if (modified_lvb)
-		queue_work(pr_dlm->upd_wq, &pr_dlm->reread_lvb_work);
 }
 
 /*
@@ -1945,20 +1992,31 @@ static void scst_dlm_notify_peers(struct scst_pr_dlm_data *pr_dlm, bool reread)
 		return;
 
 	res = scst_dlm_acquire_pr(pr_dlm, ls, &waiter);
-	if (res >= 0) {
-		mutex_lock(&pr_dlm->ls_mutex);
-		if (pr_dlm->ls == ls) {
-			if (reread) {
-				scst_trigger_reread_lvb(pr_dlm, ls);
-			} else {
+	mutex_lock(&pr_dlm->ls_mutex);
+	if (pr_dlm->ls != ls)
+		goto out;
+	if (reread) {
+		if (!res && !pr_dlm->import_pending)
+			scst_trigger_reread_lvb(pr_dlm, ls);
+	} else if (pr_dlm->import_pending) {
+		bool modified = false;
+
+		/* A transient failure needs a fresh read, not a peer overwrite. */
+		if (!res) {
+			res = scst_dlm_read_data(pr_dlm, ls, &modified);
+			if (res == -EINVAL)
 				res = scst_dlm_repair_data(pr_dlm, ls);
-				if (res)
-					PRINT_WARNING("%s: failed to import repaired PR data (%d)",
-						      pr_dlm->dev->virt_name, res);
-			}
 		}
-		mutex_unlock(&pr_dlm->ls_mutex);
+		if (res) {
+			scst_dlm_import_failed(pr_dlm, res);
+		} else {
+			scst_dlm_import_complete(pr_dlm);
+			if (modified)
+				scst_trigger_reread_lvb(pr_dlm, ls);
+		}
 	}
+out:
+	mutex_unlock(&pr_dlm->ls_mutex);
 	if (waiter)
 		scst_dlm_release_waiter(waiter, PR_LOCK);
 }
@@ -1973,11 +2031,11 @@ void scst_reread_lvb_work(struct work_struct *work)
 	scst_dlm_notify_peers(pr_dlm, true);
 }
 
-/* Tell other nodes to update the DLM lock value blocks. */
+/* Retry a failed live import under PR_LOCK, asking peers to repair invalid data. */
 static void scst_lvb_upd_work(struct work_struct *work)
 {
 	struct scst_pr_dlm_data *pr_dlm = container_of(work,
-				struct scst_pr_dlm_data, lvb_upd_work);
+				struct scst_pr_dlm_data, lvb_upd_work.work);
 
 	scst_dlm_notify_peers(pr_dlm, false);
 }
@@ -2020,7 +2078,7 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	INIT_WORK(&pr_dlm->pre_upd_work, scst_pre_upd_work);
 	INIT_WORK(&pr_dlm->copy_from_dlm_work, scst_copy_from_dlm_work);
 	INIT_WORK(&pr_dlm->copy_to_dlm_work, scst_copy_to_dlm_work);
-	INIT_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
+	INIT_DELAYED_WORK(&pr_dlm->lvb_upd_work, scst_lvb_upd_work);
 	INIT_WORK(&pr_dlm->reread_lvb_work, scst_reread_lvb_work);
 
 	pr_dlm->cl_dev_id = kstrdup(cl_dev_id, GFP_KERNEL);
@@ -2081,7 +2139,7 @@ static void scst_pr_dlm_cleanup(struct scst_device *dev)
 		if (pr_dlm->to_wq)
 			cancel_work_sync(&pr_dlm->copy_to_dlm_work);
 		if (pr_dlm->upd_wq) {
-			cancel_work_sync(&pr_dlm->lvb_upd_work);
+			cancel_delayed_work_sync(&pr_dlm->lvb_upd_work);
 			cancel_work_sync(&pr_dlm->reread_lvb_work);
 		}
 		scst_dlm_release_waiters(pr_dlm, ls);

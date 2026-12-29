@@ -25,6 +25,7 @@
 #include "scst_local_cmd.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 
 enum scst_exec_res scst_report_luns_local(struct scst_cmd *cmd)
 {
@@ -662,6 +663,10 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 	 *    it, also there's no point to do any extra protection actions.
 	 */
 
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (!list_empty(&dev->dev_registrants_list)) {
 		if (scst_pr_crh_case(cmd))
 			goto out_completed;
@@ -720,6 +725,10 @@ enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 	 * other protection is needed here.
 	 */
 
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (!list_empty(&dev->dev_registrants_list)) {
 		if (scst_pr_crh_case(cmd))
 			goto out_completed;
@@ -826,6 +835,10 @@ enum scst_exec_res scst_persistent_reserve_in_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	scst_pr_read_lock(dev);
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_unlock;
+	}
 
 	/* We can be aborted by another PR command while waiting for the lock */
 	if (unlikely(test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))) {
