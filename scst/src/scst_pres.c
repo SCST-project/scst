@@ -2082,6 +2082,14 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 	}
 
 	reg_move = scst_pr_find_reg(dev, transport_id_move, rel_tgt_id_move);
+	/* A new destination replaces the old slot without shrinking the map. */
+	if (unreg && reg_move) {
+		LIST_HEAD(victims);
+
+		list_add(&reg->aux_list_entry, &victims);
+		if (scst_pr_prepare_removal(cmd, &victims, NULL))
+			goto out;
+	}
 	if (!reg_move) {
 		reg_move = scst_pr_add_registrant(dev, transport_id_move, rel_tgt_id_move,
 						  action_key, false);
@@ -2324,6 +2332,7 @@ static void scst_pr_do_preempt(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 	struct scst_dev_registrant *reg, *r, *rt;
 	int existing_pr_type = dev->pr_type;
 	int existing_pr_scope = dev->pr_scope;
+	bool transfer;
 	LIST_HEAD(preempt_list);
 
 	TRACE_ENTRY();
@@ -2362,113 +2371,46 @@ static void scst_pr_do_preempt(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 		goto out;
 	}
 
-	if (!dev->pr_is_set) {
-		scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-		if (list_empty(&preempt_list))
-			goto out_error;
-		list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-			if (abort)
-				scst_pr_abort_reg(dev, cmd, r);
-			/* Only the unit attention is skipped for the caller. */
-			if (r != reg)
-				scst_pr_send_ua_reg(dev, r,
-						    /*
-						     * checkpatch-suppress LONG_LINE ; Keep the
-						     * complete symbolic sense name.
-						     */
-						    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-			scst_pr_remove_registrant(dev, r);
-		}
-		goto done;
-	}
-
-	if (dev->pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG ||
-	    dev->pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG) {
-		if (action_key == 0) {
-			if (!scst_pr_type_valid(type)) {
-				TRACE_PR("Invalid reservation type %d", type);
-				scst_set_invalid_field_in_cdb(cmd, 2,
-							      SCST_INVAL_FIELD_BIT_OFFS_VALID);
-				goto out;
-			}
-			scst_pr_find_registrants_list_all(dev, reg, &preempt_list);
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				sBUG_ON(r == reg);
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				scst_pr_send_ua_reg(dev, r,
-						    /*
-						     * checkpatch-suppress LONG_LINE ; Keep the
-						     * complete symbolic sense name.
-						     */
-						    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-			scst_pr_set_holder(dev, reg, scope, type);
-		} else {
-			scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-			if (list_empty(&preempt_list))
-				goto out_error;
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				/* Only the unit attention is skipped for the caller. */
-				if (r != reg)
-					scst_pr_send_ua_reg(dev, r,
-							    /*
-							     * checkpatch-suppress LONG_LINE ; Keep
-							     * the complete symbolic sense name.
-							     */
-							    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-		}
-		goto done;
-	}
-
-	if (dev->pr_holder->key != action_key) {
-		if (action_key == 0) {
-			scst_set_invalid_field_in_parm_list(cmd, 8, 0);
-			goto out;
-		} else {
-			scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-			if (list_empty(&preempt_list))
-				goto out_error;
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				if (r != reg)
-					scst_pr_send_ua_reg(dev, r,
-							    /*
-							     * checkpatch-suppress LONG_LINE ; Keep
-							     * the complete symbolic sense name.
-							     */
-							    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-			goto done;
-		}
-	}
-
-	/* Reservation transfer: TYPE is applied here, so it must be valid. */
-	if (!scst_pr_type_valid(type)) {
+	if (!dev->pr_is_set)
+		transfer = false;
+	else if (scst_pr_is_all_reg(dev->pr_type))
+		transfer = !action_key;
+	else
+		transfer = dev->pr_holder->key == action_key;
+	if (transfer && !scst_pr_type_valid(type)) {
 		TRACE_PR("Invalid reservation type %d", type);
 		scst_set_invalid_field_in_cdb(cmd, 2, SCST_INVAL_FIELD_BIT_OFFS_VALID);
 		goto out;
 	}
 
-	scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-
-	list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-		if (abort)
-			scst_pr_abort_reg(dev, cmd, r);
-		if (r != reg) {
-			scst_pr_send_ua_reg(dev, r,
-					    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-			scst_pr_remove_registrant(dev, r);
+	if (transfer && !action_key) {
+		scst_pr_find_registrants_list_all(dev, reg, &preempt_list);
+	} else {
+		if (dev->pr_is_set && !action_key) {
+			scst_set_invalid_field_in_parm_list(cmd, 8, 0);
+			goto out;
 		}
+		scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
+		if (list_empty(&preempt_list))
+			goto out_error;
 	}
 
+	if (scst_pr_prepare_removal(cmd, &preempt_list, transfer ? reg : NULL))
+		goto out;
+
+	list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
+		list_del_init(&r->aux_list_entry);
+		if (abort)
+			scst_pr_abort_reg(dev, cmd, r);
+		if (r != reg)
+			scst_pr_send_ua_reg(dev, r,
+					    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
+		if (r != reg || !transfer)
+			scst_pr_remove_registrant(dev, r);
+	}
+
+	if (!transfer)
+		goto done;
 	scst_pr_set_holder(dev, reg, scope, type);
 
 	if (existing_pr_type != type || existing_pr_scope != scope) {
