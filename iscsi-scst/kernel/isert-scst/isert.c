@@ -491,9 +491,7 @@ void isert_pdu_err(struct iscsi_cmnd *pdu)
 		/*
 		 * A flushed RDMA READ chain gives an error completion for
 		 * every posted READ, all for the same request. Force-release
-		 * it on the first one only. If the request is still alive
-		 * after that, a second req_cmnd_release_force() would put a
-		 * reference nobody took. All completions of a connection are
+		 * it on the first one only. All completions of a connection are
 		 * handled by one CQ work item, so no lock is needed, and both
 		 * flags are cleared when the PDU is reused.
 		 */

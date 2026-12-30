@@ -573,7 +573,7 @@ void req_cmnd_release_force(struct iscsi_cmnd *req)
 		sBUG_ON(!list_empty(&req->rx_ddigest_cmd_list));
 		sBUG_ON(req->pending);
 
-		cmnd_put(req);
+		/* The first release already dropped the request's own reference. */
 		goto out;
 	}
 
