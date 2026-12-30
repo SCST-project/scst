@@ -72,8 +72,7 @@ static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev,
 static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *ua);
 static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *dev,
 							   dlm_lockspace_t *ls,
-							   const struct scst_dev_registrant *reg,
-							   int index);
+							   int reg_idx, int index, bool keep);
 static void scst_dlm_schedule_release(struct scst_pr_dlm_data *pr_dlm, unsigned long delay);
 #ifndef SCST_KUNIT_ENABLED
 static void scst_dlm_schedule_refresh(struct scst_pr_dlm_data *pr_dlm);
@@ -437,11 +436,11 @@ void scst_dlm_clear_pending_uas(struct scst_dev_registrant *reg)
 		scst_dlm_pr_reg_release_rem_ua(ua);
 }
 
-static void scst_dlm_clear_sent_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
+static void scst_dlm_clear_ua_list(dlm_lockspace_t *ls, struct list_head *uas)
 {
 	struct scst_dlm_rem_ua *ua, *tmp;
 
-	list_for_each_entry_safe(ua, tmp, &reg->sent_rem_ua_list, rem_ua_list_entry) {
+	list_for_each_entry_safe(ua, tmp, uas, rem_ua_list_entry) {
 		scst_dlm_rm_rem_ua_ls(ls, ua);
 		scst_dlm_pr_reg_release_rem_ua(ua);
 	}
@@ -454,7 +453,7 @@ static void scst_dlm_pr_rm_reg_ls(dlm_lockspace_t *ls,
 	if (include_rem_ua) {
 		scst_dlm_clear_pending_uas(reg);
 		reg->next_rem_ua_idx = 0;
-		scst_dlm_clear_sent_uas(ls, reg);
+		scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
 	}
 
 	if (!reg->lksb.lksb.sb_lkid)
@@ -514,6 +513,102 @@ static bool scst_copy_res_from_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 	return modified_lvb;
 }
 
+struct scst_dlm_reg_import {
+	struct scst_dev_registrant *reg;
+	struct scst_dev_registrant *new_reg;
+	struct scst_lksb lock;
+	struct list_head uas;
+	u8 lvb[PR_DLM_LVB_LEN];
+};
+
+/*
+ * Keep the old table, including the holder and its DLM locks, until every
+ * missing or rekeyed registration has storage. The PR mutex keeps the
+ * matching records stable through installation.
+ */
+static int scst_dlm_import_regs(struct scst_device *dev, struct scst_dlm_reg_import *regs,
+				u32 count)
+{
+	u32 i, j;
+
+	lockdep_assert_pr_write_lock_held(dev);
+	for (i = 0; i < count; i++) {
+		const struct pr_reg_lvb *lvb = (void *)regs[i].lvb;
+		u16 id = be16_to_cpu(lvb->rel_tgt_id);
+		struct scst_dev_registrant *reg;
+
+		if (scst_tid_size(lvb->tid) > sizeof(lvb->tid))
+			return -EPROTO;
+		reg = scst_pr_find_reg(dev, lvb->tid, id);
+		/* Two slots must never replace the same registration. */
+		for (j = 0; j < i; j++) {
+			const struct pr_reg_lvb *prev = (void *)regs[j].lvb;
+
+			if ((reg && reg == regs[j].reg) ||
+			    (prev->rel_tgt_id == lvb->rel_tgt_id && tid_equal(prev->tid, lvb->tid)))
+				return -EPROTO;
+		}
+		regs[i].reg = reg;
+		if (reg && reg->key == lvb->key)
+			continue;
+
+		regs[i].new_reg = scst_pr_create_registrant(lvb->tid, id, lvb->key, GFP_KERNEL);
+		if (!regs[i].new_reg)
+			return -ENOMEM;
+	}
+
+	/* Removing the previous key can clear the old reservation. */
+	for (i = 0; i < count; i++) {
+		const struct pr_reg_lvb *lvb = (void *)regs[i].lvb;
+		struct scst_dev_registrant *old = regs[i].reg;
+		LIST_HEAD(pending);
+		LIST_HEAD(sent);
+
+		if (!regs[i].new_reg)
+			continue;
+		if (old) {
+			/* A rekey on the same node keeps the nexus and its UA retries. */
+			if (old->registered_by_nodeid == be32_to_cpu(lvb->registered_by_nodeid)) {
+				list_splice_init(&old->pending_rem_ua_list, &pending);
+				list_splice_init(&old->sent_rem_ua_list, &sent);
+			}
+			scst_pr_remove_registrant(dev, old);
+		}
+		regs[i].reg = regs[i].new_reg;
+		scst_pr_link_registrant(dev, regs[i].reg, false);
+		list_splice_init(&pending, &regs[i].reg->pending_rem_ua_list);
+		list_splice_init(&sent, &regs[i].reg->sent_rem_ua_list);
+	}
+	return 0;
+}
+
+/*
+ * Any node may have to move a registrant on its next PR OUT. Read the
+ * entire batch under the old names before delivering or acknowledging
+ * any UA, including those for which we only retain a CR lock.
+ */
+static int scst_dlm_stage_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+			      struct scst_dlm_reg_import *regs, u32 count)
+{
+	u32 i;
+
+	for (i = 0; i < count; i++) {
+		const struct pr_reg_lvb *lvb = (void *)regs[i].lvb;
+		bool remote = be32_to_cpu(lvb->registered_by_nodeid) != dev->pr_dlm->local_nodeid;
+		int j;
+
+		for (j = 0; j < be16_to_cpu(lvb->next_rem_ua_idx); j++) {
+			struct scst_dlm_rem_ua *ua;
+
+			ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, i, j, remote);
+			if (!ua)
+				return -EAGAIN;
+			list_add_tail(&ua->rem_ua_list_entry, &regs[i].uas);
+		}
+	}
+	return 0;
+}
+
 /*
  * Update local PR and registrant information from the content of the DLM LVB's.
  * Caller must hold PR_DATA_LOCK in PW mode.
@@ -526,41 +621,40 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
-	struct scst_lksb *reg_lksb = NULL;
+	struct scst_dlm_reg_import *regs = NULL;
 	struct scst_dev_registrant *reg, *tmp_reg;
-	int i, res = -ENOMEM;
+	int i, res, ua_res;
 	u32 nr_registrants;
-	u8 *reg_lvb_content = NULL;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 
 	nr_registrants = be32_to_cpu(lvb->nr_registrants);
 	if (nr_registrants) {
-		reg_lksb = vcalloc(nr_registrants, sizeof(*reg_lksb) + PR_DLM_LVB_LEN);
-		if (!reg_lksb) {
+		regs = vcalloc(nr_registrants, sizeof(*regs));
+		if (!regs) {
 			PRINT_ERROR("%s: failed to allocate %u * %zu bytes of memory",
 				    __func__, nr_registrants,
-				    sizeof(*reg_lksb) + PR_DLM_LVB_LEN);
-			goto out;
+				    sizeof(*regs));
+			return -ENOMEM;
 		}
-		reg_lvb_content = (u8 *)(reg_lksb + nr_registrants);
+		for (i = 0; i < nr_registrants; i++)
+			INIT_LIST_HEAD(&regs[i].uas);
 	}
 
 	for (i = 0; i < nr_registrants; i++) {
 		char reg_name[32];
-		struct pr_reg_lvb *reg_lvb;
+		struct pr_reg_lvb *reg_lvb = (void *)regs[i].lvb;
 
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
-		reg_lvb = (struct pr_reg_lvb *)(reg_lvb_content + i * PR_DLM_LVB_LEN);
-		reg_lksb[i].lksb.sb_lvbptr = (void *)reg_lvb;
-		res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg_lksb[i],
+		regs[i].lock.lksb.sb_lvbptr = (void *)reg_lvb;
+		res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &regs[i].lock,
 					 DLM_LKF_VALBLK, reg_name, NULL);
 		if (res < 0) {
 			res = -EFAULT;
 			PRINT_ERROR("locking %s.%s failed", dev->virt_name,
 				    reg_name);
 			goto cancel;
-		} else if (reg_lksb[i].lksb.sb_flags & DLM_SBF_VALNOTVALID) {
+		} else if (regs[i].lock.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
 			res = -EINVAL;
 			PRINT_WARNING("%s.%s has an invalid lock value block",
 				      dev->virt_name, reg_name);
@@ -574,10 +668,20 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		}
 	}
 
-	*modified_lvb = scst_copy_res_from_dlm(dev, lvb);
-
+	/*
+	 * READ RESERVATION and ordinary I/O use the local snapshot even
+	 * while refresh_pending blocks PR OUT. Install the complete table
+	 * now and let the next refresh retry any unread UAs.
+	 */
+	ua_res = scst_dlm_stage_uas(dev, ls, regs, nr_registrants);
 	scst_pr_write_lock(dev);
+	res = scst_dlm_import_regs(dev, regs, nr_registrants);
+	if (res) {
+		scst_pr_write_unlock(dev);
+		goto cancel;
+	}
 
+	*modified_lvb = scst_copy_res_from_dlm(dev, lvb);
 	dev->pr_aptpl = lvb->pr_aptpl;
 	dev->pr_generation = be32_to_cpu(lvb->pr_generation);
 	dev->pr_is_set = lvb->pr_is_set;
@@ -590,77 +694,48 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 		scst_dlm_pr_rm_reg_ls(ls, reg, false);
 
 	for (i = 0; i < nr_registrants; i++) {
-		struct pr_reg_lvb *reg_lvb;
+		struct pr_reg_lvb *reg_lvb = (void *)regs[i].lvb;
 		char reg_name[32];
-		u16 rel_tgt_id;
 
-		reg_lvb = (struct pr_reg_lvb *)reg_lksb[i].lksb.sb_lvbptr;
-		rel_tgt_id = be16_to_cpu(reg_lvb->rel_tgt_id);
-/* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
-#if 0
-		PRINT_INFO("Transport ID in %s." PR_REG_LOCK " (len %d):",
-			   dev->virt_name, i, scst_tid_size(reg_lvb->tid));
-		print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16, 1,
-			       reg_lvb->tid, scst_tid_size(reg_lvb->tid), 1);
-#endif
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, i);
-		reg = scst_pr_find_reg(dev, reg_lvb->tid, rel_tgt_id);
-		if (reg && reg->key != reg_lvb->key) {
-			scst_pr_remove_registrant(dev, reg);
-			reg = NULL;
+		reg = regs[i].reg;
+		reg->lksb.lksb.sb_lkid = regs[i].lock.lksb.sb_lkid;
+		reg->lksb.request = regs[i].lock.request;
+		regs[i].lock.request = NULL;
+		reg->dlm_idx = i;
+		reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
+		reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
+		memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
+		if (reg_lvb->is_holder) {
+			if (dev->pr_is_set)
+				scst_pr_clear_holder(dev);
+			scst_pr_set_holder(dev, reg, lvb->pr_scope, lvb->pr_type);
 		}
-		if (!reg)
-			reg = scst_pr_add_registrant(dev, reg_lvb->tid,
-						     rel_tgt_id, reg_lvb->key,
-						     false);
-		if (reg) {
-			scst_dlm_pr_rm_reg_ls(ls, reg, false);
-			reg->lksb.lksb.sb_lkid = reg_lksb[i].lksb.sb_lkid;
-			reg->lksb.request = reg_lksb[i].request;
-			reg_lksb[i].request = NULL;
-			reg->dlm_idx = i;
-			reg->registered_by_nodeid = be32_to_cpu(reg_lvb->registered_by_nodeid);
-			reg->next_rem_ua_idx = be16_to_cpu(reg_lvb->next_rem_ua_idx);
-			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
-			if (reg_lvb->is_holder) {
-				if (dev->pr_is_set)
-					scst_pr_clear_holder(dev);
-				scst_pr_set_holder(dev, reg, lvb->pr_scope,
-						   lvb->pr_type);
-			}
-		} else {
-			PRINT_ERROR("pr_add_registrant %s.%s failed\n",
-				    dev->virt_name, reg_name);
-			scst_dlm_remove_lock(ls, &reg_lksb[i], reg_name);
+
+		/* Keep the old UA pins and leave all counts intact on failure. */
+		if (ua_res) {
+			scst_dlm_downgrade(ls, &reg->lksb, reg_name, false);
 			continue;
 		}
 
-		/* Does the registrant have UAs that need to be delivered here? */
-		if (unlikely(reg->registered_by_nodeid == pr_dlm->local_nodeid &&
-			     reg->next_rem_ua_idx)) {
-			int j;
+		/* Replace our old pins only after every new slot is held. */
+		scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
+		if (reg->registered_by_nodeid != pr_dlm->local_nodeid) {
+			list_splice_init(&regs[i].uas, &reg->sent_rem_ua_list);
+		} else if (!list_empty(&regs[i].uas)) {
+			struct scst_dlm_rem_ua *ua;
 
-			for (j = 0; j < reg->next_rem_ua_idx; j++) {
-				struct scst_dlm_rem_ua *ua;
+			list_for_each_entry(ua, &regs[i].uas, rem_ua_list_entry)
+				if (reg->tgt_dev)
+					scst_pr_send_ua_reg(dev, reg, ua->key, ua->asc, ua->ascq);
 
-				ua = scst_dlm_pr_reg_recv_rem_ua(dev, ls, reg, j);
-				if (ua) {
-					if (reg->tgt_dev)
-						scst_pr_send_ua_reg(dev, reg, ua->key,
-								    ua->asc, ua->ascq);
-					scst_dlm_free_rem_ua(ua);
-				}
-			}
-			/* Reset the incoming queue and tell other nodes to re-read */
 			reg->next_rem_ua_idx = 0;
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
+			reg_lvb->next_rem_ua_idx = 0;
 			memcpy(reg->lvb, reg_lvb, sizeof(reg->lvb));
 			*modified_lvb = true;
 		}
 
-		scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
-				   DLM_LKF_CONVERT | DLM_LKF_VALBLK, reg_name,
-				   NULL);
+		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
 
 	/* Remove all registrants not found in any DLM LVB */
@@ -672,18 +747,20 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls,
 	scst_pr_sync_device_file(dev);
 
 	scst_pr_write_unlock(dev);
-
-	res = 0;
-
-out:
-	vfree(reg_lksb);
-	return res;
+	res = ua_res;
+	goto out;
 
 cancel:
+	for (i = 0; i < nr_registrants; i++) {
+		if (regs[i].new_reg)
+			scst_pr_free_registrant(regs[i].new_reg);
+		scst_dlm_remove_lock(ls, &regs[i].lock, NULL);
+	}
+out:
 	for (i = 0; i < nr_registrants; i++)
-		scst_dlm_remove_lock(ls, &reg_lksb[i], NULL);
-
-	goto out;
+		scst_dlm_clear_ua_list(ls, &regs[i].uas);
+	vfree(regs);
+	return res;
 }
 
 static struct scst_dev_registrant*
@@ -832,10 +909,10 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 
 		/*
 		 * If the destination has consumed all the UAs, then
-		 * remove any that we sent and recorded.
+		 * release our references to the published batch.
 		 */
 		if (reg->next_rem_ua_idx == 0)
-			scst_dlm_clear_sent_uas(ls, reg);
+			scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
 
 		/*
 		 * Do we have UA's to deliver for this registrant?
@@ -1378,7 +1455,7 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 
 	if (res == -EINVAL)
 		scst_trigger_lvb_update(pr_dlm, ls);
-	else if (modified_lvb)
+	else if (!res && modified_lvb)
 		pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
 
 	scst_dlm_remove_lock(ls, &pr_lksb, PR_LOCK);
@@ -1877,15 +1954,27 @@ void scst_dlm_schedule_refresh(struct scst_pr_dlm_data *pr_dlm)
  * Cleanup waits for both workers before removing the device. Taking the
  * PR write lock in scst_copy_from_dlm() serializes the import with
  * scst_pr_init_tgt_dev() and scst_pr_clear_tgt_dev().
+ * Return true if the import itself needs a peer reread.
  */
-static void scst_dlm_refresh(struct scst_pr_dlm_data *pr_dlm)
+static bool scst_dlm_refresh(struct scst_pr_dlm_data *pr_dlm, bool cleanup)
 {
 	struct scst_device *dev = pr_dlm->dev;
+	const struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	dlm_lockspace_t *ls = pr_dlm->ls;
 	bool modified_lvb = false;
+	u32 count, generation;
 	int res;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
+	if (cleanup) {
+		scst_pr_read_lock(dev);
+		count = scst_pr_num_regs(dev);
+		generation = dev->pr_generation;
+		scst_pr_read_unlock(dev);
+		if (!count)
+			return false;
+	}
+
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK,
 				 NULL);
@@ -1893,6 +1982,18 @@ static void scst_dlm_refresh(struct scst_pr_dlm_data *pr_dlm)
 		PRINT_WARNING("dlm_lock(%s.%s) returned %d", dev->virt_name,
 			      PR_DATA_LOCK, res);
 		goto retry;
+	}
+	/*
+	 * A late joiner can miss an unregister. Under PR_LOCK, import a
+	 * changed table before probing slots that may no longer exist.
+	 * An invalid LVB cannot prove a removal. Keep the existing pins
+	 * and handoff checks in that case.
+	 */
+	if (cleanup && (!scst_dlm_valid_reservation_lvb(pr_dlm) ||
+			(count == be32_to_cpu(lvb->nr_registrants) &&
+			 generation == be32_to_cpu(lvb->pr_generation)))) {
+		scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+		return false;
 	}
 	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
 		PRINT_WARNING("%s.%s has an invalid lock value block",
@@ -1913,11 +2014,12 @@ static void scst_dlm_refresh(struct scst_pr_dlm_data *pr_dlm)
 		pr_dlm->reread_pending = true;
 		scst_dlm_schedule_release(pr_dlm, 0);
 	}
-	return;
+	return modified_lvb;
 
 retry:
 	pr_dlm->refresh_pending = true;
 	scst_dlm_schedule_refresh(pr_dlm);
+	return false;
 }
 
 static void scst_copy_from_dlm_work(struct work_struct *work)
@@ -1930,7 +2032,7 @@ static void scst_copy_from_dlm_work(struct work_struct *work)
 		goto unlock_ls;
 	scst_dlm_convert_notify(pr_dlm, &pr_dlm->pre_upd_lksb, DLM_LOCK_EX,
 				PR_PRE_UPDATE_LOCK, scst_dlm_pre_bast);
-	scst_dlm_refresh(pr_dlm);
+	scst_dlm_refresh(pr_dlm, false);
 	scst_dlm_convert_notify(pr_dlm, &pr_dlm->post_upd_lksb, DLM_LOCK_NL,
 				PR_POST_UPDATE_LOCK, scst_dlm_post_bast);
 
@@ -1980,7 +2082,7 @@ static void scst_dlm_run_update(struct scst_pr_dlm_data *pr_dlm, enum scst_dlm_u
 		if (res < 0)
 			scst_dlm_schedule_refresh(pr_dlm);
 		else
-			scst_dlm_refresh(pr_dlm);
+			scst_dlm_refresh(pr_dlm, false);
 		break;
 	case SCST_DLM_FINISH_RELEASE:
 		if (res < 0 || !scst_dlm_finish_release(pr_dlm, false))
@@ -2103,6 +2205,94 @@ err_free:
 	goto out;
 }
 
+/* PR_LOCK excludes other writers and detachments during this probe. */
+static bool scst_dlm_peer_holds_lock(dlm_lockspace_t *ls, struct scst_lksb *lock,
+				     const char *name)
+{
+	int res;
+
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_EX, lock, DLM_LKF_CONVERT | DLM_LKF_NOQUEUE,
+				 name, NULL);
+	if (!res)
+		scst_dlm_downgrade(ls, lock, name, false);
+	return res == -EAGAIN;
+}
+
+/*
+ * The data LVB advertises the registrant even when it has no UAs.
+ * A peer that failed to read this slot can hold the data lock alone.
+ */
+static bool scst_dlm_reg_safe_to_drop(dlm_lockspace_t *ls, struct scst_dev_registrant *reg)
+{
+	struct scst_dlm_rem_ua *ua;
+	char name[32];
+	bool acked;
+	int i = 0;
+
+	snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+	if (!scst_dlm_peer_holds_lock(ls, &reg->lksb, name))
+		return false;
+	if (list_empty(&reg->sent_rem_ua_list))
+		return true;
+
+	/* The destination may have cleared the count without notifying us. */
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb, DLM_LKF_CONVERT | DLM_LKF_VALBLK,
+			       name, NULL) < 0)
+		return false;
+	acked = scst_dlm_uas_acknowledged(reg, reg->key);
+	scst_dlm_downgrade(ls, &reg->lksb, name, false);
+	if (acked)
+		return true;
+
+	list_for_each_entry(ua, &reg->sent_rem_ua_list, rem_ua_list_entry) {
+		snprintf(name, sizeof(name), PR_REG_UA_LOCK, reg->dlm_idx, i++);
+		if (!scst_dlm_peer_holds_lock(ls, &ua->lksb, name))
+			return false;
+	}
+	return true;
+}
+
+static bool scst_dlm_handoff_regs(struct scst_pr_dlm_data *pr_dlm)
+{
+	struct scst_device *dev = pr_dlm->dev;
+	struct scst_dev_registrant *reg;
+	dlm_lockspace_t *ls = pr_dlm->ls;
+	bool safe = true;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+
+	/* Finish notifying peers if the import acknowledged any UAs. */
+	if (scst_dlm_refresh(pr_dlm, true))
+		return false;
+
+	scst_pr_read_lock(dev);
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		if (!reg->lksb.lksb.sb_lkid)
+			continue;
+		/* A failed import can leave pins under the previous slot names. */
+		if (pr_dlm->refresh_pending || !scst_dlm_reg_safe_to_drop(ls, reg)) {
+			safe = false;
+			break;
+		}
+	}
+	scst_pr_read_unlock(dev);
+	if (safe)
+		return true;
+
+	/* Only the last node may discard the table without a handoff. */
+	if (scst_dlm_last_node(pr_dlm))
+		return true;
+
+	/*
+	 * A peer can join without changing the table or notifying us. If
+	 * the scan fails, try the cached peers. The lock probes will force
+	 * another scan if nobody has imported the missing records yet.
+	 */
+	scst_dlm_update_nodeids(pr_dlm);
+	pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
+	return false;
+}
+
 /*
  * A flushed worker can have queued another attempt. Take over any
  * pending release or reread before dropping the data lock.
@@ -2117,7 +2307,7 @@ static void scst_dlm_lock_for_cleanup(struct scst_pr_dlm_data *pr_dlm, struct sc
 			schedule_timeout_uninterruptible(HZ);
 			continue;
 		}
-		if (scst_dlm_finish_release(pr_dlm, true))
+		if (scst_dlm_finish_release(pr_dlm, true) && scst_dlm_handoff_regs(pr_dlm))
 			return;
 
 		/* A conflicting writer may need PR_LOCK to detach. */
@@ -2325,13 +2515,11 @@ static void scst_dlm_rm_rem_ua_ls(dlm_lockspace_t *ls, struct scst_dlm_rem_ua *u
 /*
  * scst_dlm_pr_reg_recv_rem_ua - receive a remotely generated UNIT ATTENTION for this registrant
  *
- * This will read unit attention that was 'published' by another node as a lock.  The resultant
- * struct scst_dlm_rem_ua will NOT be inserted into a list on this node.
+ * Read one slot for the current import. The caller owns the returned UA.
  */
 static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *dev,
 							   dlm_lockspace_t *ls,
-							   const struct scst_dev_registrant *reg,
-							   int index)
+							   int reg_idx, int index, bool keep)
 {
 	char reg_ua_name[32];
 	struct scst_dlm_rem_ua *ua;
@@ -2343,7 +2531,7 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 		return NULL;
 
 	ua_lvb = (void *)ua->lksb.lksb.sb_lvbptr;
-	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg->dlm_idx, index);
+	snprintf(reg_ua_name, sizeof(reg_ua_name), PR_REG_UA_LOCK, reg_idx, index);
 
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &ua->lksb,
 				 DLM_LKF_VALBLK, reg_ua_name, NULL);
@@ -2366,11 +2554,11 @@ static struct scst_dlm_rem_ua *scst_dlm_pr_reg_recv_rem_ua(struct scst_device *d
 	ua->asc = ua_lvb->asc;
 	ua->ascq = ua_lvb->ascq;
 
-	/*
-	 * Now unlock again, we're done reading this from the DLM and have no
-	 * further interest in this lock object.
-	 */
-	scst_dlm_rm_rem_ua_ls(ls, ua);
+	/* Keep remote payloads alive across sender detach and later imports. */
+	if (keep)
+		scst_dlm_downgrade(ls, &ua->lksb, reg_ua_name, false);
+	else
+		scst_dlm_rm_rem_ua_ls(ls, ua);
 
 	return ua;
 
