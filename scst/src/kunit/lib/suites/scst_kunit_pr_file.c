@@ -45,9 +45,10 @@ static loff_t pr_file_size(const char *name)
 static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 {
 	struct pr_file_fixture *f = kunit_get_current_test()->priv;
+	bool tmpfile = (flags & O_TMPFILE) == O_TMPFILE;
 
-	if (name == f->dev.pr_file_name) {
-		if (flags & O_TRUNC) {
+	if (tmpfile || name == f->dev.pr_file_name) {
+		if (tmpfile || (flags & O_TRUNC)) {
 			f->primary_writes++;
 			if (f->primary_error)
 				return ERR_PTR(f->primary_error);
@@ -68,12 +69,25 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 	return get_file(f->backup);
 }
 
+static int pr_file_link(const struct file *file, const char *name)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct pr_file_fixture *f = test->priv;
+
+	KUNIT_EXPECT_PTR_EQ(test, file, f->primary);
+	KUNIT_EXPECT_STREQ(test, name, f->dev.pr_file_name);
+	f->primary_exists = true;
+	return 0;
+}
+
 static int pr_file_lookup(const char *name, unsigned int flags, struct path *path)
 {
 	const struct pr_file_fixture *f = kunit_get_current_test()->priv;
 	const struct file *file;
 
 	if (name == f->dev.pr_file_name1 && !f->backup_writes)
+		return -ENOENT;
+	if (name == f->dev.pr_file_name && !f->primary_writes && !f->primary_exists)
 		return -ENOENT;
 	file = name == f->dev.pr_file_name1 ? f->backup : f->primary;
 	*path = file->f_path;
@@ -84,6 +98,18 @@ static int pr_file_lookup(const char *name, unsigned int flags, struct path *pat
 static int pr_file_unlink(const struct path *path, const struct dentry *parent, const char *name)
 {
 	return -EROFS;
+}
+
+/* The anonymous shmem images have no real directory to open. */
+static int pr_sync_dir(const struct path *parent)
+{
+	struct kunit *test = kunit_get_current_test();
+	const struct pr_file_fixture *f = test->priv;
+
+	KUNIT_EXPECT_PTR_EQ(test, parent->mnt, f->primary->f_path.mnt);
+	KUNIT_EXPECT_TRUE(test, parent->dentry == f->primary->f_path.dentry->d_parent ||
+			  parent->dentry == f->backup->f_path.dentry->d_parent);
+	return 0;
 }
 
 static int pr_file_init(struct kunit *test)
@@ -98,10 +124,14 @@ static int pr_file_init(struct kunit *test)
 		return -EINVAL;
 	kunit_activate_static_stub(test, scst_file_or_bdev_size, pr_file_size);
 	kunit_activate_static_stub(test, scst_filp_open, pr_file_open);
+	kunit_activate_static_stub(test, scst_link_tmpfile, pr_file_link);
+	kunit_activate_static_stub(test, scst_sync_directory, pr_sync_dir);
 	kunit_activate_static_stub(test, scst_kern_path, pr_file_lookup);
 	kunit_activate_static_stub(test, scst_unlink_locked, pr_file_unlink);
 	if (kunit_hooks.get_static_stub_address(test, scst_file_or_bdev_size) != pr_file_size ||
 	    kunit_hooks.get_static_stub_address(test, scst_filp_open) != pr_file_open ||
+	    kunit_hooks.get_static_stub_address(test, scst_link_tmpfile) != pr_file_link ||
+	    kunit_hooks.get_static_stub_address(test, scst_sync_directory) != pr_sync_dir ||
 	    kunit_hooks.get_static_stub_address(test, scst_kern_path) != pr_file_lookup ||
 	    kunit_hooks.get_static_stub_address(test, scst_unlink_locked) != pr_file_unlink)
 		return -ENOMEM;

@@ -37,6 +37,7 @@
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
 #include <linux/namei.h>
+#include <linux/random.h>
 #ifndef INSIDE_KERNEL_TREE
 #include <linux/version.h>
 #endif
@@ -1027,6 +1028,74 @@ static void scst_pr_remove_file(const char *name)
 		PRINT_CRIT_ERROR("Unable to remove PR file '%s' - error %d", name, res);
 }
 
+static char *scst_pr_readlink(struct dentry *dentry)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
+	/* d60874cd58fc ("vfs: add vfs_get_link() helper") */
+	DEFINE_DELAYED_CALL(done);
+	const char *link;
+	char *target;
+
+	link = vfs_get_link(dentry, &done);
+	if (IS_ERR_OR_NULL(link))
+		target = ERR_PTR(link ? PTR_ERR(link) : -EINVAL);
+	else
+		target = kstrdup(link, GFP_KERNEL);
+	do_delayed_call(&done);
+	return target ? target : ERR_PTR(-ENOMEM);
+#else
+	return ERR_PTR(-EOPNOTSUPP);
+#endif
+}
+
+/* link(2) must create the missing target, never replace a dangling .1 link. */
+static char *scst_pr_backup_target(const char *backup)
+{
+	char *name = kstrdup(backup, GFP_KERNEL);
+	unsigned int links = 0;
+	int res;
+
+	while (name) {
+		const char *slash = strrchr(name, '/');
+		struct path path;
+		char *target;
+
+		if (!slash) {
+			res = -EINVAL;
+			break;
+		}
+		res = scst_kern_path(name, 0, &path);
+		if (res == -ENOENT)
+			return name;
+		if (res)
+			break;
+		if (++links > 40) {
+			path_put(&path);
+			res = -ELOOP;
+			break;
+		}
+		target = scst_pr_readlink(path.dentry);
+		path_put(&path);
+		if (IS_ERR(target)) {
+			res = PTR_ERR(target);
+			break;
+		}
+		if (target[0] != '/') {
+			char *relative = target;
+
+			target = kasprintf(GFP_KERNEL, "%.*s%s", (int)(slash - name + 1),
+					   name, relative);
+			kfree(relative);
+		}
+		kfree(name);
+		name = target;
+	}
+	if (!name)
+		return ERR_PTR(-ENOMEM);
+	kfree(name);
+	return ERR_PTR(res);
+}
+
 static char *scst_pr_parent_dir(const char *name)
 {
 	const char *slash = strrchr(name, '/');
@@ -1036,6 +1105,122 @@ static char *scst_pr_parent_dir(const char *name)
 		return ERR_PTR(-EINVAL);
 	dir = kstrndup(name, slash - name + 1, GFP_KERNEL);
 	return dir ? dir : ERR_PTR(-ENOMEM);
+}
+
+static struct file *scst_pr_open_tmpfile(const char *name, char **tmp_name)
+{
+	struct file *file;
+	const char *dir = scst_pr_parent_dir(name);
+	char *tmp;
+	u64 nonce;
+
+	if (IS_ERR(dir))
+		return ERR_CAST(dir);
+	file = scst_filp_open(dir, O_WRONLY | O_TMPFILE, 0644);
+	if (file != ERR_PTR(-EOPNOTSUPP))
+		goto out;
+
+	/*
+	 * NFS can link a regular file but cannot create an anonymous one.
+	 * A new name per attempt keeps interrupted writes out of the way
+	 * of both recovery and the next save.
+	 */
+	get_random_bytes(&nonce, sizeof(nonce));
+	tmp = kasprintf(GFP_KERNEL, "%s.scst-pr-%016llx", dir, nonce);
+	if (!tmp) {
+		file = ERR_PTR(-ENOMEM);
+		goto out;
+	}
+	file = scst_filp_open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	if (IS_ERR(file))
+		kfree(tmp);
+	else
+		*tmp_name = tmp;
+out:
+	kfree(dir);
+	return file;
+}
+
+static void scst_pr_close_file(struct file *file, char *tmp_name)
+{
+	if (tmp_name) {
+		int res = scst_unlink_tmpfile(file, tmp_name);
+
+		if (res && res != -ENOENT)
+			PRINT_ERROR("Unable to remove temporary PR file '%s' - error %d",
+				    tmp_name, res);
+		kfree(tmp_name);
+	}
+	filp_close(file, NULL);
+}
+
+/* Preserve the initial empty state before creating a dangling link's target. */
+static int scst_pr_seed_backup(const char *backup)
+{
+	struct file *file;
+	const char *target;
+	char *tmp_name = NULL;
+	loff_t pos = 0;
+	int res;
+
+	/*
+	 * A previous link can be visible even if syncing its directory
+	 * failed. Retry that sync without replacing the recovery image.
+	 */
+	file = scst_filp_open(backup, O_RDONLY | O_NONBLOCK | O_LARGEFILE, 0);
+	if (!IS_ERR(file)) {
+		res = scst_sync_file_parent(file);
+		filp_close(file, NULL);
+		return res;
+	}
+	if (PTR_ERR(file) != -ENOENT)
+		return PTR_ERR(file);
+
+	/*
+	 * A fenced owner cannot roll back a short write. Publish the backup
+	 * only when a peer can recover from the complete header.
+	 */
+	target = scst_pr_backup_target(backup);
+	if (IS_ERR(target))
+		return PTR_ERR(target);
+	file = scst_pr_open_tmpfile(target, &tmp_name);
+	if (IS_ERR(file)) {
+		res = PTR_ERR(file);
+		goto out;
+	}
+
+	res = kernel_write(file, &scst_pr_empty_header, SCST_PR_HEADER_SIZE, &pos);
+	if (res == SCST_PR_HEADER_SIZE)
+		res = vfs_fsync(file, 0);
+	else if (res >= 0)
+		res = -EIO;
+	if (!res)
+		res = scst_link_tmpfile(file, target);
+	scst_pr_close_file(file, tmp_name);
+out:
+	kfree(target);
+	return res;
+}
+
+static int scst_pr_prepare_create(const struct scst_device *dev, bool *stage_primary)
+{
+	struct path path;
+	int res;
+
+	/*
+	 * Keep the first image out of the primary path until signed.
+	 * A peer can still load the old backup or an empty pair.
+	 * An existing symlink must keep pointing at its original target.
+	 */
+	res = scst_kern_path(dev->pr_file_name, 0, &path);
+	if (res == -ENOENT) {
+		*stage_primary = true;
+		return 0;
+	}
+	if (res)
+		return res;
+	path_put(&path);
+	return scst_pr_seed_backup(dev->pr_file_name1);
 }
 
 static int scst_pr_clear_image(struct file *file, umode_t mode)
@@ -1164,7 +1349,9 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 {
 	int res = 0;
 	struct file *file;
-	loff_t file_size, pos = 0;
+	char *tmp_name = NULL;
+	loff_t primary_size, pos = 0;
+	bool stage_primary = false;
 	u64 sign;
 	u64 version;
 	u8 pr_is_set, aptpl;
@@ -1184,18 +1371,25 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto out;
 	}
 
-	/* The primary and backup can have different capacities. */
-	file_size = scst_pr_read_size(dev->pr_file_name);
-	res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
-				       file_size, scst_pr_image_size, scst_pr_finish_image,
-				       &dev->pr_loaded_from_backup);
+	primary_size = scst_pr_read_size(dev->pr_file_name);
+	if (primary_size == -ENOENT)
+		res = scst_pr_prepare_create(dev, &stage_primary);
+	else
+		res = scst_backup_file_checked(dev->pr_file_name, dev->pr_file_name1,
+					       primary_size, scst_pr_image_size,
+					       scst_pr_finish_image, &dev->pr_loaded_from_backup);
 	if (res) {
 		PRINT_ERROR("Unable to back up PR file '%s' - error %d",
 			    dev->pr_file_name, res);
 		goto out;
 	}
 
-	file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (stage_primary)
+		file = scst_pr_open_tmpfile(dev->pr_file_name, &tmp_name);
+	else if (primary_size == -ENOENT)
+		file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	else
+		file = scst_filp_open(dev->pr_file_name, O_WRONLY | O_TRUNC, 0);
 	if (IS_ERR(file)) {
 		res = PTR_ERR(file);
 		PRINT_ERROR("Unable to (re)create PR file '%s' - error %d",
@@ -1297,9 +1491,19 @@ void scst_pr_sync_device_file(struct scst_device *dev)
 		goto write_error_close;
 	}
 
-	dev->pr_loaded_from_backup = 0;
-
-	filp_close(file, NULL);
+	if (stage_primary) {
+		res = scst_link_tmpfile(file, dev->pr_file_name);
+	} else if (primary_size <= 0) {
+		/* New and empty files skipped the parent sync during rotation. */
+		res = scst_sync_file_parent(file);
+		if (res)
+			dev->pr_loaded_from_backup = 1;
+	}
+	if (res)
+		PRINT_ERROR("Unable to publish PR file '%s' - error %d", dev->pr_file_name, res);
+	else
+		dev->pr_loaded_from_backup = 0;
+	scst_pr_close_file(file, tmp_name);
 
 out:
 	if (res != 0) {
@@ -1320,7 +1524,10 @@ write_error:
 	PRINT_ERROR("Error writing to '%s' - error %d", dev->pr_file_name, res);
 
 write_error_close:
-	filp_close(file, NULL);
+	scst_pr_close_file(file, tmp_name);
+	/* A failed staged write never owned the primary name. */
+	if (stage_primary)
+		goto out;
 
 	/* A CLEAR before the next reload must preserve the backup too. */
 	dev->pr_loaded_from_backup = 1;
