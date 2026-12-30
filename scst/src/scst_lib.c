@@ -1652,9 +1652,7 @@ static void scst_check_internal_sense(struct scst_device *dev, int result,
 				      u8 *sense, int sense_len);
 static void scst_queue_report_luns_changed_UA(struct scst_session *sess,
 					      int flags);
-static void __scst_check_set_UA(struct scst_tgt_dev *tgt_dev,
-				const u8 *sense, int sense_len, int flags);
-static void scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
+static bool scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
 			      const u8 *sense, int sense_len, int flags);
 static void scst_free_all_UA(struct scst_tgt_dev *tgt_dev);
 static void scst_release_space(struct scst_cmd *cmd);
@@ -2808,8 +2806,8 @@ static void scst_queue_report_luns_changed_UA(struct scst_session *sess,
 					    tgt_dev->dev->d_sense,
 				SCST_LOAD_SENSE(scst_sense_reported_luns_data_changed));
 
-			__scst_check_set_UA(tgt_dev, sense_buffer,
-					    sl, flags | SCST_SET_UA_FLAG_GLOBAL);
+			scst_check_set_UA_locked(tgt_dev, sense_buffer, sl,
+						 flags | SCST_SET_UA_FLAG_GLOBAL);
 		}
 	}
 
@@ -5835,6 +5833,7 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 	mutex_unlock(&sess->tgt_dev_list_mutex);
 
 	scst_tg_init_tgt_dev(tgt_dev);
+	scst_dlm_tgt_dev_linked(tgt_dev);
 
 	*out_tgt_dev = tgt_dev;
 
@@ -13746,18 +13745,25 @@ out:
 	return res;
 }
 
+SCST_KUNIT_VISIBLE
+struct scst_tgt_dev_UA *scst_alloc_ua_entry(void)
+{
+	SCST_KUNIT_REDIRECT(scst_alloc_ua_entry);
+	return mempool_alloc(scst_ua_mempool, GFP_ATOMIC);
+}
+
 /*
  * Called under tgt_dev_lock and BH off, except when guaranteed that
  * there's only one user of tgt_dev.
  */
-static void scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
+static bool scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
 			      const u8 *sense, int sense_len, int flags)
 {
 	struct scst_tgt_dev_UA *UA_entry = NULL;
 
 	TRACE_ENTRY();
 
-	UA_entry = mempool_alloc(scst_ua_mempool, GFP_ATOMIC);
+	UA_entry = scst_alloc_ua_entry();
 	if (!UA_entry) {
 		PRINT_CRIT_ERROR("UNIT ATTENTION memory allocation failed. The UNIT ATTENTION on some sessions will be missed");
 		PRINT_BUFFER("Lost UA", sense, sense_len);
@@ -13791,35 +13797,22 @@ static void scst_alloc_set_UA(struct scst_tgt_dev *tgt_dev,
 
 out:
 	TRACE_EXIT();
+	return !!UA_entry;
 }
 
-/* tgt_dev_lock supposed to be held and BH off */
-static void __scst_check_set_UA(struct scst_tgt_dev *tgt_dev,
-				const u8 *sense, int sense_len, int flags)
+/* Return true for a duplicate or a successfully queued UA. */
+bool scst_check_set_UA_locked(struct scst_tgt_dev *tgt_dev, const u8 *sense, int sense_len,
+			      int flags)
 {
-	int skip_UA = 0;
-	struct scst_tgt_dev_UA *UA_entry_tmp;
-	int len = min_t(int, sizeof(UA_entry_tmp->UA_sense_buffer), sense_len);
-
-	TRACE_ENTRY();
+	struct scst_tgt_dev_UA *entry;
+	int len = min_t(int, sizeof(entry->UA_sense_buffer), sense_len);
 
 	lockdep_assert_held(&tgt_dev->tgt_dev_lock);
+	list_for_each_entry(entry, &tgt_dev->UA_list, UA_list_entry)
+		if (!memcmp(sense, entry->UA_sense_buffer, len))
+			return true;
 
-	list_for_each_entry(UA_entry_tmp, &tgt_dev->UA_list,
-			    UA_list_entry) {
-		if (memcmp(sense, UA_entry_tmp->UA_sense_buffer, len) == 0) {
-			TRACE_DBG("UA already exists (dev %s, initiator %s)",
-				  tgt_dev->dev->virt_name,
-				tgt_dev->sess->initiator_name);
-			skip_UA = 1;
-			break;
-		}
-	}
-
-	if (skip_UA == 0)
-		scst_alloc_set_UA(tgt_dev, sense, len, flags);
-
-	TRACE_EXIT();
+	return scst_alloc_set_UA(tgt_dev, sense, len, flags);
 }
 
 void scst_check_set_UA(struct scst_tgt_dev *tgt_dev,
@@ -13828,7 +13821,7 @@ void scst_check_set_UA(struct scst_tgt_dev *tgt_dev,
 	TRACE_ENTRY();
 
 	spin_lock_bh(&tgt_dev->tgt_dev_lock);
-	__scst_check_set_UA(tgt_dev, sense, sense_len, flags);
+	scst_check_set_UA_locked(tgt_dev, sense, sense_len, flags);
 	spin_unlock_bh(&tgt_dev->tgt_dev_lock);
 
 	TRACE_EXIT();

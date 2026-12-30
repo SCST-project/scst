@@ -119,6 +119,7 @@
 #define __ATTR_NULL { .attr = { .name = NULL } }
 
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+#define llist_entry(ptr, type, member) container_of(ptr, type, member)
 #define list_entry(ptr, type, member) container_of(ptr, type, member)
 #define list_first_entry(head, type, member) list_entry((head)->next, type, member)
 /* checkpatch-suppress-macro MACRO_ARG_PRECEDENCE ; member is a field token, not an expression. */

@@ -8,6 +8,8 @@
 
 struct scst_write_same_priv;
 
+struct scst_tgt_dev_UA *scst_alloc_ua_entry(void);
+
 int scst_unlink_and_put(struct path *path);
 int sg_copy_elem(struct scatterlist **pdst_sg, size_t *pdst_len,
 		 size_t *pdst_offs, struct scatterlist *src_sg, size_t copy_len);

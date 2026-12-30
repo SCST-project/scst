@@ -34,6 +34,47 @@ t10_dev_id. Enabling cluster_mode selects DLM-backed persistent-reservation
 handling and may create or join the lockspace derived from that identifier.
 
 
+The PR data and registration LVBs use version 3. A registration keeps its
+ID across key changes and slot moves. Remote unit attention locks use this
+ID so the recipient can retry a read after another port unregisters.
+Earlier versions name those locks by slot.
+
+The PR data LVB carries a revision for persistent reservations. PR OUT
+RESERVE and RELEASE advance this revision even though they leave the SCSI
+PR generation unchanged. SPC-2 reservations have a separate owner and
+generation. The generation lets a reset retry distinguish a replacement
+reservation on the same node.
+
+Before writing back cached state, PR OUT checks the revision, the SPC-2
+owner and the SPC-2 generation under PR_LOCK. If a node missed an update,
+the command returns BUSY while the node refreshes its local state.
+SPC-2 RESERVE also rechecks the registration count under PR_LOCK before
+granting a reservation. It refreshes the owner and generation even
+for a local holder. If a reset cleared the reservation without notifying
+that holder, the next RESERVE starts a new generation.
+
+A joining node initializes an empty data LVB only after obtaining EX
+on the data lock under PR_LOCK. If DLM reports invalid data or the node
+cannot import the full table, the join fails. A later attempt can join
+once the data and all registration slots are valid.
+
+When a lock master leaves, DLM can mark the data LVB or an individual
+registration LVB invalid. If no peer holds the data lock to help restore
+an invalid data LVB, commands that need to update it report CHECK
+CONDITION (HARDWARE ERROR, internal target failure). Later commands
+recheck the data LVB and peer availability.
+
+An invalid registration LVB causes the same error even if peers remain.
+A recipient can acknowledge a unit attention without advancing the PR
+revision. No peer can prove its cached queue is current. SCST blocks
+writes to the registration table until it imports a complete, valid
+table. Check the kernel log and verify the authoritative reservation
+state before restoring service.
+
+Nodes using different PR data versions cannot share a lockspace. Upgrade
+all nodes serving the device together and release the old lockspace before
+rejoining.
+
 Startup and shutdown ordering
 -----------------------------
 

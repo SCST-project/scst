@@ -621,6 +621,14 @@ enum scst_exec_res scst_maintenance_out(struct scst_cmd *cmd)
 	return res;
 }
 
+static void scst_res_lock_error(struct scst_cmd *cmd, const struct scst_lksb *lock)
+{
+	if (lock->lksb.sb_status == -ENOTRECOVERABLE)
+		scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_hardw_error));
+	else
+		scst_set_busy(cmd);
+}
+
 enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 {
 	enum scst_exec_res res = SCST_EXEC_NOT_COMPLETED;
@@ -671,6 +679,11 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_res_lock_error(cmd, &pr_lksb);
+		goto out_done;
+	}
 	if (scst_is_not_reservation_holder(dev, cmd->sess)) {
 		scst_res_unlock(dev, &pr_lksb);
 		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
@@ -724,6 +737,11 @@ enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_res_lock_error(cmd, &pr_lksb);
+		goto out_done;
+	}
 
 	/*
 	 * The device could be RELEASED behind us, if RESERVING session
@@ -917,6 +935,10 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	dev->cl_ops->pr_write_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_lock_error(cmd, &pr_lksb);
+		goto out_unlock;
+	}
 
 	/*
 	 * Check if tgt_dev already registered. Also by this check we make

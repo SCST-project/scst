@@ -2059,7 +2059,9 @@ struct scst_pr_dlm_data;
 struct scst_lksb {
 	struct dlm_lksb  lksb;
 	struct completion completion;
+	struct completion drained;
 	struct scst_pr_dlm_data *pr_dlm;
+	struct scst_dlm_temp *temp;
 };
 
 /*
