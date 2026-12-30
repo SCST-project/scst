@@ -806,16 +806,22 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
  * the PW snapshot before overwriting it. A reused slot may still describe
  * a different registration.
  */
-static bool scst_dlm_uas_acknowledged(const struct scst_dev_registrant *reg, __be64 key)
+static bool scst_dlm_reg_matches(const struct scst_dev_registrant *reg,
+				 const struct pr_reg_lvb *lvb, __be64 key)
 {
-	const struct pr_reg_lvb *lvb = (const void *)reg->lvb;
-
 	return !(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
-	       lvb->version == 1 && !lvb->next_rem_ua_idx &&
+	       lvb->version == 1 &&
 	       lvb->registered_by_nodeid == cpu_to_be32(reg->registered_by_nodeid) &&
 	       lvb->key == key && lvb->rel_tgt_id == cpu_to_be16(reg->rel_tgt_id) &&
 	       scst_tid_size(lvb->tid) <= sizeof(lvb->tid) &&
 	       tid_equal(lvb->tid, reg->transport_id);
+}
+
+static bool scst_dlm_uas_acknowledged(const struct scst_dev_registrant *reg, __be64 key)
+{
+	const struct pr_reg_lvb *lvb = (const void *)reg->lvb;
+
+	return !lvb->next_rem_ua_idx && scst_dlm_reg_matches(reg, lvb, key);
 }
 
 /*
@@ -856,6 +862,22 @@ static void scst_dlm_take_unread_uas(dlm_lockspace_t *ls, struct scst_dev_regist
 	reg->next_rem_ua_idx = 0;
 }
 
+/* Keep a failed UA and its successors queued in publication order. */
+static void scst_dlm_send_pending_uas(struct scst_device *dev, dlm_lockspace_t *ls,
+				      struct scst_dev_registrant *reg)
+{
+	struct pr_reg_lvb *lvb = (void *)reg->lvb;
+	struct scst_dlm_rem_ua *ua, *tmp;
+
+	list_for_each_entry_safe(ua, tmp, &reg->pending_rem_ua_list, rem_ua_list_entry) {
+		if (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua)) {
+			dev->pr_dlm->ua_pending = true;
+			break;
+		}
+	}
+	lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
+}
+
 /*
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
@@ -883,6 +905,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	lvb->pr_aptpl = dev->pr_aptpl;
 	lvb->nr_registrants = cpu_to_be32(nr_registrants);
 	lvb->pr_generation = cpu_to_be32(dev->pr_generation);
+	pr_dlm->ua_pending = false;
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
@@ -949,25 +972,73 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 				schedule_timeout_uninterruptible(HZ / 10);
 		}
 
-		while (!list_empty(&reg->pending_rem_ua_list)) {
-			ua = list_first_entry(&reg->pending_rem_ua_list,
-					      struct scst_dlm_rem_ua, rem_ua_list_entry);
-
-			/* Keep this UA and its successors queued on failure. */
-			if (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua))
-				break;
-		}
-
-		/*
-		 * We may have just increased next_rem_ua_idx in the above loop
-		 * (scst_dlm_pr_reg_send_rem_ua)
-		 */
-		reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
-
+		scst_dlm_send_pending_uas(dev, ls, reg);
 		scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 	}
 
 	scst_pr_write_unlock(dev);
+	if (pr_dlm->ua_pending)
+		scst_dlm_schedule_release(pr_dlm, HZ);
+}
+
+/*
+ * There may be no further PR OUT before detach. Retry under PR_LOCK,
+ * changing only the UA count in the current registrant LVB. A peer can
+ * acknowledge the previous batch or move the registration between attempts.
+ */
+static void scst_dlm_retry_uas(struct scst_pr_dlm_data *pr_dlm)
+{
+	struct scst_device *dev = pr_dlm->dev;
+	const struct pr_lvb *data = (void *)pr_dlm->lvb;
+	dlm_lockspace_t *ls = pr_dlm->ls;
+	struct scst_dev_registrant *reg;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+			       DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL) < 0)
+		return;
+
+	scst_pr_write_lock(dev);
+	pr_dlm->ua_pending = false;
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		struct pr_reg_lvb *lvb = (void *)reg->lvb;
+		char name[32];
+		u16 count;
+
+		if (list_empty(&reg->pending_rem_ua_list))
+			continue;
+		if (!scst_dlm_valid_reservation_lvb(pr_dlm) ||
+		    reg->dlm_idx >= be32_to_cpu(data->nr_registrants) || !reg->lksb.lksb.sb_lkid)
+			goto refresh;
+		snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
+				       DLM_LKF_CONVERT | DLM_LKF_VALBLK, name, NULL) < 0) {
+			pr_dlm->ua_pending = true;
+			continue;
+		}
+		count = be16_to_cpu(lvb->next_rem_ua_idx);
+		if (!scst_dlm_reg_matches(reg, lvb, reg->key) ||
+		    (count && count != reg->next_rem_ua_idx)) {
+			scst_dlm_downgrade(ls, &reg->lksb, name, false);
+			goto refresh;
+		}
+		if (!count) {
+			reg->next_rem_ua_idx = 0;
+			scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
+		}
+		scst_dlm_send_pending_uas(dev, ls, reg);
+		scst_dlm_downgrade(ls, &reg->lksb, name, count != reg->next_rem_ua_idx);
+	}
+out:
+	scst_pr_write_unlock(dev);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+	return;
+
+refresh:
+	pr_dlm->ua_pending = true;
+	pr_dlm->refresh_pending = true;
+	scst_dlm_schedule_refresh(pr_dlm);
+	goto out;
 }
 
 /*
@@ -1785,8 +1856,8 @@ static bool scst_dlm_finish_release(struct scst_pr_dlm_data *pr_dlm, bool cleanu
 notify:
 	/*
 	 * A peer can import the old holder without changing the LVB or
-	 * notifying us. A reread using only cached node IDs cannot
-	 * acknowledge the release.
+	 * notifying us. Neither a reread nor a combined UA update can
+	 * acknowledge the release using only the cached node IDs.
 	 */
 	if (pr_dlm->reread_pending && scst_dlm_update_nodeids(pr_dlm) < 0) {
 		if (cleanup && scst_dlm_last_node(pr_dlm))
@@ -1794,8 +1865,21 @@ notify:
 		scst_trigger_reread_lvb(pr_dlm, ls);
 		return false;
 	}
-	if (pr_dlm->reread_pending)
+	if (pr_dlm->ua_pending && !pr_dlm->refresh_pending) {
+		/*
+		 * A peer that missed the pre-update could overwrite the new
+		 * UA count with its cached count on the next PR OUT. Arm all
+		 * peers before taking PW, just as a command would.
+		 */
+		if (scst_dlm_prepare_pr_update(pr_dlm)) {
+			scst_dlm_retry_uas(pr_dlm);
+			/* The post-update also covers any earlier publication. */
+			pr_dlm->reread_pending = false;
+		}
+		scst_dlm_finish_pr_update(pr_dlm);
+	} else if (pr_dlm->reread_pending) {
 		pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
+	}
 	return !pr_dlm->reread_pending;
 }
 
@@ -2128,7 +2212,7 @@ static void scst_dlm_run_update(struct scst_pr_dlm_data *pr_dlm, enum scst_dlm_u
 			scst_dlm_refresh(pr_dlm, false);
 		break;
 	case SCST_DLM_FINISH_RELEASE:
-		if (res < 0 || !scst_dlm_finish_release(pr_dlm, false))
+		if (res < 0 || !scst_dlm_finish_release(pr_dlm, false) || pr_dlm->ua_pending)
 			scst_dlm_schedule_release(pr_dlm, HZ);
 		break;
 	case SCST_DLM_UPDATE_LVB:
@@ -2303,6 +2387,8 @@ static bool scst_dlm_handoff_regs(struct scst_pr_dlm_data *pr_dlm)
 	bool safe = true;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
+	if (pr_dlm->ua_pending)
+		goto check_last;
 
 	/* Finish notifying peers if the import acknowledged any UAs. */
 	if (scst_dlm_refresh(pr_dlm, true))
@@ -2322,6 +2408,7 @@ static bool scst_dlm_handoff_regs(struct scst_pr_dlm_data *pr_dlm)
 	if (safe)
 		return true;
 
+check_last:
 	/* Only the last node may discard the table without a handoff. */
 	if (scst_dlm_last_node(pr_dlm))
 		return true;
@@ -2332,7 +2419,8 @@ static bool scst_dlm_handoff_regs(struct scst_pr_dlm_data *pr_dlm)
 	 * another scan if nobody has imported the missing records yet.
 	 */
 	scst_dlm_update_nodeids(pr_dlm);
-	pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
+	if (!pr_dlm->ua_pending)
+		pr_dlm->reread_pending = !scst_trigger_reread_lvb(pr_dlm, ls);
 	return false;
 }
 

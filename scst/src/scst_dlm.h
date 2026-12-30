@@ -135,6 +135,8 @@ struct scst_pr_dlm_data {
 	bool refresh_pending;
 	/* A published LVB change still needs a peer reread. Protected by ls_mutex. */
 	bool reread_pending;
+	/* At least one remote UA still needs publication. Protected by ls_mutex. */
+	bool ua_pending;
 	/* Protected by dev_lock, including across res_lock and res_unlock. */
 	bool res_locked;
 	u32 release_nodeid;
