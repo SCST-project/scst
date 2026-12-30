@@ -422,15 +422,28 @@ struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id
 	return reg;
 }
 
-static void scst_pr_free_registrant(const struct scst_dev_registrant *reg)
+/* Prepare an unlinked record so an import can allocate the whole table first. */
+struct scst_dev_registrant *scst_pr_create_registrant(const u8 *tid, u16 rel_tgt_id,
+						      __be64 key, gfp_t gfp_flags)
+{
+	struct scst_dev_registrant *reg;
+	u32 tid_len = scst_tid_size(tid);
+
+	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
+	if (reg)
+		memcpy(reg->transport_id, tid, tid_len);
+	return reg;
+}
+
+void scst_pr_free_registrant(const struct scst_dev_registrant *reg)
 {
 	kfree(reg->transport_id);
 	kfree(reg);
 }
 
 /* Must be called under dev_pr_mutex with a fully populated registrant. */
-static void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
-				    bool dev_lock_locked)
+void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
+			     bool dev_lock_locked)
 {
 	struct scst_tgt_dev *t;
 
@@ -476,7 +489,6 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   bool dev_lock_locked)
 {
 	struct scst_dev_registrant *reg;
-	u32 tid_len;
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
 	if (WARN_ON_ONCE(!dev || !transport_id) || !scst_pr_tid_fits(dev, transport_id))
@@ -503,13 +515,9 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 		goto out;
 	}
 
-	tid_len = scst_tid_size(transport_id);
-	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
-	if (!reg)
-		goto out;
-
-	memcpy(reg->transport_id, transport_id, tid_len);
-	scst_pr_link_registrant(dev, reg, dev_lock_locked);
+	reg = scst_pr_create_registrant(transport_id, rel_tgt_id, key, gfp_flags);
+	if (reg)
+		scst_pr_link_registrant(dev, reg, dev_lock_locked);
 
 out:
 	TRACE_EXIT_HRES(reg);

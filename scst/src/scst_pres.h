@@ -140,6 +140,11 @@ bool tid_equal(const u8 *tid_a, const u8 *tid_b);
 
 struct scst_dev_registrant *scst_pr_find_reg(struct scst_device *dev,
 					     const u8 *transport_id, const u16 rel_tgt_id);
+struct scst_dev_registrant *scst_pr_create_registrant(const u8 *tid, u16 rel_tgt_id,
+						      __be64 key, gfp_t gfp_flags);
+void scst_pr_free_registrant(const struct scst_dev_registrant *reg);
+void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
+			     bool dev_lock_locked);
 struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   const u8 *transport_id,
 						   const u16 rel_tgt_id,
