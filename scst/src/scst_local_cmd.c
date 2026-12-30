@@ -25,6 +25,7 @@
 #include "scst_local_cmd.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 
 enum scst_exec_res scst_report_luns_local(struct scst_cmd *cmd)
 {
@@ -859,6 +860,10 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 	dev->cl_ops->pr_write_lock(dev, &pr_lksb);
 	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
 		scst_set_busy(cmd);
+		goto out_unlock;
+	}
+	if (dev->pr_dlm && scst_dlm_pr_conflict(pr_lksb.pr_dlm)) {
+		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
 		goto out_unlock;
 	}
 

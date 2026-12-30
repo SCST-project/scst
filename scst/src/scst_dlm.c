@@ -1500,11 +1500,11 @@ static void scst_dlm_pr_write_lock(struct scst_device *dev,
 				   struct scst_lksb *pr_lksb)
 {
 	scst_dlm_lock_command(dev, pr_lksb, true);
-	/*
-	 * Note: invoking scst_copy_from_dlm(dev) here is not necessary
-	 * because that function is already invoked after joining the
-	 * lockspace and from inside post_bast().
-	 */
+	if (pr_lksb->pr_dlm) {
+		spin_lock_bh(&dev->dev_lock);
+		scst_dlm_read_reservation(dev);
+		spin_unlock_bh(&dev->dev_lock);
+	}
 	scst_pr_write_lock(dev);
 }
 
@@ -1513,14 +1513,17 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = pr_dlm->ls;
+	bool publish;
 
 	scst_pr_write_unlock(dev);
 
 	if (!pr_lksb->pr_dlm)
 		return;
 
-	scst_copy_to_dlm(dev, ls);
-	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
+	publish = !scst_dlm_pr_conflict(pr_dlm);
+	if (publish)
+		scst_copy_to_dlm(dev, ls);
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, publish);
 	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);

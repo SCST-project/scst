@@ -177,6 +177,13 @@ static inline bool scst_dlm_valid_reservation_lvb(const struct scst_pr_dlm_data 
 	       lvb->version == SCST_PR_LVB_VERSION;
 }
 
+static inline bool scst_dlm_pr_conflict(const struct scst_pr_dlm_data *pr_dlm)
+{
+	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
+
+	return scst_dlm_valid_reservation_lvb(pr_dlm) && lvb->reserved_by_nodeid;
+}
+
 /**
  * struct pr_reg_lvb - PR_REG_LOCK LVB data format
  * @key:	reservation key
