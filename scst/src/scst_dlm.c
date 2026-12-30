@@ -1551,6 +1551,21 @@ static bool scst_dlm_lock_pr(struct scst_pr_dlm_data *pr_dlm, struct scst_lksb *
 	return true;
 }
 
+static bool scst_dlm_prepare_pr_update(struct scst_pr_dlm_data *pr_dlm)
+{
+	return scst_pr_toggle_lock(pr_dlm, pr_dlm->ls, PR_POST_UPDATE_LOCK) &&
+	       scst_pr_toggle_lock(pr_dlm, pr_dlm->ls, PR_PRE_UPDATE_LOCK);
+}
+
+/* Release peers that armed their post-update lock even if preparation failed. */
+static void scst_dlm_finish_pr_update(struct scst_pr_dlm_data *pr_dlm)
+{
+	if (!scst_pr_toggle_lock(pr_dlm, pr_dlm->ls, PR_POST_UPDATE_LOCK)) {
+		pr_dlm->reread_pending = true;
+		scst_dlm_schedule_release(pr_dlm, HZ);
+	}
+}
+
 static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_lksb,
 				  bool notify)
 {
@@ -1566,20 +1581,18 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 	/* Both PR OUT and SPC-2 commands can write back the entire local state. */
 	if (pr_dlm->refresh_pending)
 		goto unlock;
-	if (notify) {
-		scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-		scst_pr_toggle_lock(pr_dlm, ls, PR_PRE_UPDATE_LOCK);
-	}
+	if (notify && !scst_dlm_prepare_pr_update(pr_dlm))
+		goto finish;
 	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				 DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
-	if (res < 0) {
-		if (notify)
-			scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
-		goto unlock;
-	}
+	if (res < 0)
+		goto finish;
 	pr_lksb->pr_dlm = pr_dlm;
 	return;
 
+finish:
+	if (notify)
+		scst_dlm_finish_pr_update(pr_dlm);
 unlock:
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
@@ -1631,7 +1644,7 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 	if (publish)
 		scst_copy_to_dlm(dev, ls);
 	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, publish);
-	scst_pr_toggle_lock(pr_dlm, ls, PR_POST_UPDATE_LOCK);
+	scst_dlm_finish_pr_update(pr_dlm);
 	mutex_unlock(&pr_dlm->ls_mutex);
 	scst_dlm_remove_lock(ls, pr_lksb, PR_LOCK);
 }
