@@ -601,10 +601,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			print_hex_dump(KERN_DEBUG, "", DUMP_PREFIX_OFFSET, 16,
 				       1, reg->transport_id, tid_size, 1);
 #endif
-			if (WARN(tid_size > sizeof(reg_lvb->tid),
-				 "tid_size %d > %zd\n", tid_size,
-				 sizeof(reg_lvb->tid)))
-				tid_size = sizeof(reg_lvb->tid);
 			memcpy(reg_lvb->tid, reg->transport_id, tid_size);
 
 			/*
@@ -1572,6 +1568,11 @@ static int scst_pr_dlm_init(struct scst_device *dev, const char *cl_dev_id)
 	int res = -ENOMEM;
 
 	compile_time_size_checks();
+
+	/* A local registration may predate cluster mode. Never truncate its ID. */
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry)
+		if (scst_tid_size(reg->transport_id) > sizeof_field(struct pr_reg_lvb, tid))
+			return -E2BIG;
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry)

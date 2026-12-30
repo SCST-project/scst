@@ -311,6 +311,7 @@ static int scst_dlm_read_nodeids_error(char **entries)
 
 static void scst_dlm_cleanup_without_lockspace(struct kunit *test)
 {
+	u8 tid[2][TID_COMMON_SIZE] = {};
 	struct scst_dev_registrant *regs;
 	struct scst_device *dev;
 	struct scst_lksb lock;
@@ -323,8 +324,11 @@ static void scst_dlm_cleanup_without_lockspace(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, regs);
 	scst_pr_init(dev);
 	dev->virt_name = "ua-cleanup-test";
-	for (i = 0; i < 2; i++)
+	for (i = 0; i < 2; i++) {
+		tid[i][8] = i;
+		regs[i].transport_id = tid[i];
 		list_add_tail(&regs[i].dev_registrants_list_entry, &dev->dev_registrants_list);
+	}
 
 	test->priv = &error;
 	kunit_activate_static_stub(test, scst_dlm_read_nodeids, scst_dlm_read_nodeids_error);
