@@ -55,6 +55,11 @@
 /* Persistent reservation SCOPE field */
 #define SCOPE_LU				0x00
 
+static inline bool scst_pr_is_all_reg(u8 type)
+{
+	return type == TYPE_EXCLUSIVE_ACCESS_ALL_REG || type == TYPE_WRITE_EXCLUSIVE_ALL_REG;
+}
+
 static inline bool scst_pr_type_valid(u8 type)
 {
 	switch (type) {
@@ -110,7 +115,15 @@ struct scst_dev_registrant *scst_pr_load_registrant(struct scst_device *dev, con
 int scst_pr_init_dev(struct scst_device *dev);
 void scst_pr_clear_dev(struct scst_device *dev);
 
+int scst_dlm_prepare_removal(struct scst_device *dev, const struct list_head *victims,
+			     const struct scst_dev_registrant *keep);
+bool scst_dlm_reserve_ready(struct scst_tgt_dev *tgt_dev);
+bool scst_dlm_has_login_uas(const struct scst_dev_registrant *reg);
+int scst_dlm_login_uas(struct scst_tgt_dev *tgt_dev);
+void scst_dlm_finish_login(struct scst_tgt_dev *tgt_dev);
+void scst_pr_set_login_tgt_dev(struct scst_device *dev, struct scst_tgt_dev *tgt_dev);
 int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev);
+void scst_pr_finish_tgt_dev(struct scst_tgt_dev *tgt_dev);
 void scst_pr_clear_tgt_dev(struct scst_tgt_dev *tgt_dev);
 
 bool scst_pr_crh_case(struct scst_cmd *cmd);
@@ -147,6 +160,8 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   bool dev_lock_locked);
 void scst_pr_remove_registrant(struct scst_device *dev,
 			       struct scst_dev_registrant *reg);
+struct scst_tgt_dev *scst_pr_ua_tgt_dev(struct scst_device *dev, struct scst_dev_registrant *reg);
+void scst_pr_set_ua(struct scst_tgt_dev *tgt_dev, int key, int asc, int ascq);
 void scst_pr_send_ua_reg(struct scst_device *dev,
 			 struct scst_dev_registrant *reg,
 			 int key, int asc, int ascq);

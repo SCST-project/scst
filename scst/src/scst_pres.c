@@ -55,6 +55,7 @@
 #include "scst_test.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 #include "scst_pres_test.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
@@ -192,14 +193,16 @@ out_error:
 void scst_pr_set_holder(struct scst_device *dev, struct scst_dev_registrant *holder, u8 scope,
 			u8 type)
 {
+	bool all_reg = scst_pr_is_all_reg(type);
+
 	scst_assert_pr_mutex_held(dev);
 
 	dev->pr_is_set = 1;
 	dev->pr_scope = scope;
 	dev->pr_type = type;
-	if (dev->pr_type != TYPE_EXCLUSIVE_ACCESS_ALL_REG &&
-	    dev->pr_type != TYPE_WRITE_EXCLUSIVE_ALL_REG)
-		dev->pr_holder = holder;
+	dev->pr_holder = all_reg ? NULL : holder;
+	if (dev->pr_dlm)
+		dev->pr_dlm->reserve_issuer = NULL;
 }
 
 /* Must be called under dev_pr_mutex */
@@ -364,6 +367,8 @@ static void scst_pr_clear_reservation(struct scst_device *dev)
 	dev->pr_type = TYPE_UNSPECIFIED;
 
 	dev->pr_holder = NULL;
+	if (dev->pr_dlm)
+		dev->pr_dlm->reserve_issuer = NULL;
 
 	TRACE_EXIT();
 }
@@ -581,31 +586,40 @@ static struct scst_tgt_dev *scst_pr_reg_active_tgt_dev(struct scst_device *dev,
 	return res;
 }
 
+/* Keep the original mapping as a fallback until the replacement is linked. */
+struct scst_tgt_dev *scst_pr_ua_tgt_dev(struct scst_device *dev, struct scst_dev_registrant *reg)
+{
+	if (!reg->tgt_dev)
+		return NULL;
+	return scst_pr_reg_active_tgt_dev(dev, reg) ?: reg->tgt_dev;
+}
+
+void scst_pr_set_ua(struct scst_tgt_dev *tgt_dev, int key, int asc, int ascq)
+{
+	u8 ua[SCST_STANDARD_SENSE_LEN];
+
+	scst_set_sense(ua, sizeof(ua), tgt_dev->dev->d_sense, key, asc, ascq);
+	scst_check_set_UA(tgt_dev, ua, sizeof(ua), 0);
+}
+
 /* Must be called under dev_pr_mutex */
 void scst_pr_send_ua_reg(struct scst_device *dev, struct scst_dev_registrant *reg,
 			 int key, int asc, int ascq)
 {
-	static u8 ua[SCST_STANDARD_SENSE_LEN];
-	struct scst_tgt_dev *tgt_dev = NULL;
+	struct scst_tgt_dev *tgt_dev;
 
 	TRACE_ENTRY();
 
 	scst_assert_pr_mutex_held(dev);
 
-	scst_set_sense(ua, sizeof(ua), dev->d_sense, key, asc, ascq);
-
-	if (reg->tgt_dev) {
-		tgt_dev = scst_pr_reg_active_tgt_dev(dev, reg);
-		if (!tgt_dev)
-			tgt_dev = reg->tgt_dev;
-	}
+	tgt_dev = scst_pr_ua_tgt_dev(dev, reg);
 
 	TRACE_PR("Queueing UA [%x %x %x]: registrant %s/%d (%p), tgt_dev %p, key %016llx",
-		 ua[2], ua[12], ua[13], debug_transport_id_to_initiator_name(reg->transport_id),
+		 key, asc, ascq, debug_transport_id_to_initiator_name(reg->transport_id),
 		 reg->rel_tgt_id, reg, tgt_dev, be64_to_cpu(reg->key));
 
-	if (tgt_dev)
-		scst_check_set_UA(tgt_dev, ua, sizeof(ua), 0);
+	if (tgt_dev && !test_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags))
+		scst_pr_set_ua(tgt_dev, key, asc, ascq);
 	else
 		dev->cl_ops->pr_reg_queue_rem_ua(dev, reg, key, asc, ascq);
 
@@ -1377,10 +1391,21 @@ int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev)
 	if (!tgt_dev->sess->transport_id)
 		goto out;
 
+	if (dev->pr_dlm)
+		set_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags);
+
 	scst_pr_write_lock(dev);
 
 	reg = scst_pr_find_reg(dev, transport_id, rel_tgt_id);
 	if (reg && !reg->tgt_dev) {
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+		if (dev->pr_dlm && scst_dlm_has_login_uas(reg)) {
+			/* Keep imports from acknowledging UAs while we wait for PR_LOCK. */
+			scst_pr_write_unlock(dev);
+			res = scst_dlm_login_uas(tgt_dev);
+			goto out;
+		}
+#endif
 		TRACE_PR("Assigning reg %s/%d (%p) to tgt_dev %p (dev %s)",
 			 debug_transport_id_to_initiator_name(transport_id),
 			 rel_tgt_id, reg, tgt_dev, dev->virt_name);
@@ -1393,6 +1418,15 @@ int scst_pr_init_tgt_dev(struct scst_tgt_dev *tgt_dev)
 out:
 	TRACE_EXIT_RES(res);
 	return res;
+}
+
+/* Called under scst_mutex */
+void scst_pr_finish_tgt_dev(struct scst_tgt_dev *tgt_dev)
+{
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	if (test_bit(SCST_TGT_DEV_PR_PENDING, &tgt_dev->tgt_dev_flags))
+		scst_dlm_finish_login(tgt_dev);
+#endif
 }
 
 /* Called under scst_mutex */
@@ -1577,45 +1611,50 @@ static void scst_pr_unregister(struct scst_device *dev, struct scst_dev_registra
 	TRACE_EXIT();
 }
 
-/* Called with dev_pr_mutex locked, no IRQ */
-static void scst_pr_unregister_all_tg_pt(struct scst_device *dev, const u8 *transport_id)
+/* Stage moving queues before any registration, abort or UA side effects. */
+static int scst_pr_prepare_removal(struct scst_cmd *cmd, struct list_head *victims,
+				   const struct scst_dev_registrant *keep)
 {
-	struct scst_tgt_template *tgtt;
-	u8 proto_id = transport_id[0] & 0x0f;
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	if (cmd->dev->pr_dlm && scst_dlm_prepare_removal(cmd->dev, victims, keep)) {
+		struct scst_dev_registrant *reg, *tmp;
 
-	TRACE_ENTRY();
+		list_for_each_entry_safe(reg, tmp, victims, aux_list_entry)
+			list_del_init(&reg->aux_list_entry);
+		scst_set_busy(cmd);
+		return -EIO;
+	}
+#endif
+	return 0;
+}
+
+/* Called with dev_pr_mutex locked, no IRQ */
+static int scst_pr_unregister_ports(struct scst_cmd *cmd, bool all_tg_pt)
+{
+	struct scst_device *dev = cmd->dev;
+	const struct scst_dev_registrant *issuer = cmd->tgt_dev->registrant;
+	const u8 *transport_id = all_tg_pt ? cmd->sess->transport_id : NULL;
+	struct scst_dev_registrant *reg, *tmp;
+	LIST_HEAD(victims);
 
 	scst_assert_pr_mutex_held(dev);
 
-	/*
-	 * We can't use scst_mutex here since the caller already holds
-	 * dev_pr_mutex.
-	 */
-	mutex_lock(&scst_mutex2);
-
-	list_for_each_entry(tgtt, &scst_template_list, scst_template_list_entry) {
-		struct scst_tgt *tgt;
-
-		if (!tgtt->get_initiator_port_transport_id)
+	/* Remote ALUA ports have registrations but no local target object. */
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		if (reg != issuer && !tid_equal(reg->transport_id, transport_id))
 			continue;
-
-		list_for_each_entry(tgt, &tgtt->tgt_list, tgt_list_entry) {
-			struct scst_dev_registrant *reg;
-
-			if (tgtt->get_initiator_port_transport_id(tgt, NULL, NULL) != proto_id)
-				continue;
-
-			reg = scst_pr_find_reg(dev, transport_id, tgt->rel_tgt_id);
-			if (!reg)
-				continue;
-
-			scst_pr_unregister(dev, reg);
-		}
+		/* Release the reservation only after removing the other matches. */
+		if (reg == dev->pr_holder)
+			list_add_tail(&reg->aux_list_entry, &victims);
+		else
+			list_add(&reg->aux_list_entry, &victims);
 	}
 
-	mutex_unlock(&scst_mutex2);
-
-	TRACE_EXIT();
+	if (scst_pr_prepare_removal(cmd, &victims, NULL))
+		return -EIO;
+	list_for_each_entry_safe(reg, tmp, &victims, aux_list_entry)
+		scst_pr_unregister(dev, reg);
+	return 0;
 }
 
 /* Called with dev_pr_mutex locked. Might also be called under scst_mutex2. */
@@ -1807,7 +1846,6 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	__be64 key, action_key;
 	struct scst_device *dev = cmd->dev;
 	struct scst_tgt_dev *tgt_dev = cmd->tgt_dev;
-	struct scst_session *sess = cmd->sess;
 	struct scst_dev_registrant *reg;
 
 	TRACE_ENTRY();
@@ -1829,8 +1867,8 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	reg = tgt_dev->registrant;
 
 	TRACE_PR("Register: initiator %s/%d (%p), key %0llx, action_key %0llx (tgt_dev %p)",
-		 debug_transport_id_to_initiator_name(sess->transport_id),
-		 sess->tgt->rel_tgt_id, reg, be64_to_cpu(key),
+		 debug_transport_id_to_initiator_name(cmd->sess->transport_id),
+		 cmd->sess->tgt->rel_tgt_id, reg, be64_to_cpu(key),
 		 be64_to_cpu(action_key), tgt_dev);
 
 	if (!reg) {
@@ -1863,10 +1901,8 @@ void scst_pr_register(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 			goto out;
 		}
 		if (action_key == 0) {
-			if (all_tg_pt)
-				scst_pr_unregister_all_tg_pt(dev, sess->transport_id);
-			else
-				scst_pr_unregister(dev, reg);
+			if (scst_pr_unregister_ports(cmd, all_tg_pt))
+				goto out;
 		} else {
 			reg->key = action_key;
 		}
@@ -1890,7 +1926,6 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 	struct scst_dev_registrant *reg = NULL;
 	struct scst_device *dev = cmd->dev;
 	struct scst_tgt_dev *tgt_dev = cmd->tgt_dev;
-	struct scst_session *sess = cmd->sess;
 
 	TRACE_ENTRY();
 
@@ -1909,8 +1944,8 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 	reg = tgt_dev->registrant;
 
 	TRACE_PR("Register and ignore: initiator %s/%d (%p), action_key %016llx (tgt_dev %p)",
-		 debug_transport_id_to_initiator_name(sess->transport_id),
-		 sess->tgt->rel_tgt_id, reg, be64_to_cpu(action_key), tgt_dev);
+		 debug_transport_id_to_initiator_name(cmd->sess->transport_id),
+		 cmd->sess->tgt->rel_tgt_id, reg, be64_to_cpu(action_key), tgt_dev);
 
 	if (!reg) {
 		TRACE_PR("Tgt_dev %p is not registered yet - trying to register", tgt_dev);
@@ -1924,10 +1959,8 @@ void scst_pr_register_and_ignore(struct scst_cmd *cmd, u8 *buffer, int buffer_si
 		}
 	} else {
 		if (action_key == 0) {
-			if (all_tg_pt)
-				scst_pr_unregister_all_tg_pt(dev, sess->transport_id);
-			else
-				scst_pr_unregister(dev, reg);
+			if (scst_pr_unregister_ports(cmd, all_tg_pt))
+				goto out;
 		} else {
 			reg->key = action_key;
 		}
@@ -2049,6 +2082,14 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 	}
 
 	reg_move = scst_pr_find_reg(dev, transport_id_move, rel_tgt_id_move);
+	/* A new destination replaces the old slot without shrinking the map. */
+	if (unreg && reg_move) {
+		LIST_HEAD(victims);
+
+		list_add(&reg->aux_list_entry, &victims);
+		if (scst_pr_prepare_removal(cmd, &victims, NULL))
+			goto out;
+	}
 	if (!reg_move) {
 		reg_move = scst_pr_add_registrant(dev, transport_id_move, rel_tgt_id_move,
 						  action_key, false);
@@ -2067,8 +2108,8 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 		 debug_transport_id_to_initiator_name(transport_id_move),
 		 rel_tgt_id_move, reg_move, reg_move->tgt_dev, be64_to_cpu(action_key), unreg);
 
-	/* Move the holder */
-	scst_pr_set_holder(dev, reg_move, dev->pr_scope, dev->pr_type);
+	/* The destination did not issue RESERVE. Keep the original issuer. */
+	dev->pr_holder = reg_move;
 
 	if (unreg)
 		scst_pr_remove_registrant(dev, reg);
@@ -2133,7 +2174,15 @@ void scst_pr_reserve(struct scst_cmd *cmd, u8 *buffer, int buffer_size)
 	}
 
 	if (!dev->pr_is_set) {
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+		if (dev->pr_dlm && !scst_dlm_reserve_ready(tgt_dev)) {
+			scst_set_busy(cmd);
+			goto out;
+		}
+#endif
 		scst_pr_set_holder(dev, reg, scope, type);
+		if (dev->pr_dlm)
+			dev->pr_dlm->reserve_issuer = reg;
 	} else {
 		if (!scst_pr_is_holder(dev, reg)) {
 			/*
@@ -2289,6 +2338,7 @@ static void scst_pr_do_preempt(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 	struct scst_dev_registrant *reg, *r, *rt;
 	int existing_pr_type = dev->pr_type;
 	int existing_pr_scope = dev->pr_scope;
+	bool transfer;
 	LIST_HEAD(preempt_list);
 
 	TRACE_ENTRY();
@@ -2327,113 +2377,46 @@ static void scst_pr_do_preempt(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 		goto out;
 	}
 
-	if (!dev->pr_is_set) {
-		scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-		if (list_empty(&preempt_list))
-			goto out_error;
-		list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-			if (abort)
-				scst_pr_abort_reg(dev, cmd, r);
-			/* Only the unit attention is skipped for the caller. */
-			if (r != reg)
-				scst_pr_send_ua_reg(dev, r,
-						    /*
-						     * checkpatch-suppress LONG_LINE ; Keep the
-						     * complete symbolic sense name.
-						     */
-						    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-			scst_pr_remove_registrant(dev, r);
-		}
-		goto done;
-	}
-
-	if (dev->pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG ||
-	    dev->pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG) {
-		if (action_key == 0) {
-			if (!scst_pr_type_valid(type)) {
-				TRACE_PR("Invalid reservation type %d", type);
-				scst_set_invalid_field_in_cdb(cmd, 2,
-							      SCST_INVAL_FIELD_BIT_OFFS_VALID);
-				goto out;
-			}
-			scst_pr_find_registrants_list_all(dev, reg, &preempt_list);
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				sBUG_ON(r == reg);
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				scst_pr_send_ua_reg(dev, r,
-						    /*
-						     * checkpatch-suppress LONG_LINE ; Keep the
-						     * complete symbolic sense name.
-						     */
-						    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-			scst_pr_set_holder(dev, reg, scope, type);
-		} else {
-			scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-			if (list_empty(&preempt_list))
-				goto out_error;
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				/* Only the unit attention is skipped for the caller. */
-				if (r != reg)
-					scst_pr_send_ua_reg(dev, r,
-							    /*
-							     * checkpatch-suppress LONG_LINE ; Keep
-							     * the complete symbolic sense name.
-							     */
-							    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-		}
-		goto done;
-	}
-
-	if (dev->pr_holder->key != action_key) {
-		if (action_key == 0) {
-			scst_set_invalid_field_in_parm_list(cmd, 8, 0);
-			goto out;
-		} else {
-			scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-			if (list_empty(&preempt_list))
-				goto out_error;
-			list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-				if (abort)
-					scst_pr_abort_reg(dev, cmd, r);
-				if (r != reg)
-					scst_pr_send_ua_reg(dev, r,
-							    /*
-							     * checkpatch-suppress LONG_LINE ; Keep
-							     * the complete symbolic sense name.
-							     */
-							    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-				scst_pr_remove_registrant(dev, r);
-			}
-			goto done;
-		}
-	}
-
-	/* Reservation transfer: TYPE is applied here, so it must be valid. */
-	if (!scst_pr_type_valid(type)) {
+	if (!dev->pr_is_set)
+		transfer = false;
+	else if (scst_pr_is_all_reg(dev->pr_type))
+		transfer = !action_key;
+	else
+		transfer = dev->pr_holder->key == action_key;
+	if (transfer && !scst_pr_type_valid(type)) {
 		TRACE_PR("Invalid reservation type %d", type);
 		scst_set_invalid_field_in_cdb(cmd, 2, SCST_INVAL_FIELD_BIT_OFFS_VALID);
 		goto out;
 	}
 
-	scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
-
-	list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
-		if (abort)
-			scst_pr_abort_reg(dev, cmd, r);
-		if (r != reg) {
-			scst_pr_send_ua_reg(dev, r,
-					    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
-			scst_pr_remove_registrant(dev, r);
+	if (transfer && !action_key) {
+		scst_pr_find_registrants_list_all(dev, reg, &preempt_list);
+	} else {
+		if (dev->pr_is_set && !action_key) {
+			scst_set_invalid_field_in_parm_list(cmd, 8, 0);
+			goto out;
 		}
+		scst_pr_find_registrants_list_key(dev, action_key, &preempt_list);
+		if (list_empty(&preempt_list))
+			goto out_error;
 	}
 
+	if (scst_pr_prepare_removal(cmd, &preempt_list, transfer ? reg : NULL))
+		goto out;
+
+	list_for_each_entry_safe(r, rt, &preempt_list, aux_list_entry) {
+		list_del_init(&r->aux_list_entry);
+		if (abort)
+			scst_pr_abort_reg(dev, cmd, r);
+		if (r != reg)
+			scst_pr_send_ua_reg(dev, r,
+					    SCST_LOAD_SENSE(scst_sense_registrations_preempted));
+		if (r != reg || !transfer)
+			scst_pr_remove_registrant(dev, r);
+	}
+
+	if (!transfer)
+		goto done;
 	scst_pr_set_holder(dev, reg, scope, type);
 
 	if (existing_pr_type != type || existing_pr_scope != scope) {
@@ -3078,6 +3061,8 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 	if (pr_type == TYPE_EXCLUSIVE_ACCESS_ALL_REG || pr_type == TYPE_WRITE_EXCLUSIVE_ALL_REG) {
 		if (!nr_regs || nr_holders != nr_regs)
 			goto invalid;
+		/* The saved state identifies all holders but not the issuer. */
+		holder_reg = NULL;
 	} else if (nr_holders != (pr_type ? 1 : 0)) {
 		goto invalid;
 	}

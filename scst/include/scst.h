@@ -497,6 +497,9 @@ enum scst_exec_res {
 /* Set when a LUN delete or replace has unlinked the tgt_dev */
 #define SCST_TGT_DEV_UNLINKED		7
 
+/* Keep DLM unit attentions on the registrant until LUN setup commits. */
+#define SCST_TGT_DEV_PR_PENDING		8
+
 /*************************************************************
  ** I/O grouping types. Changing them don't forget to change
  ** the corresponding *_STR values in scst_const.h!

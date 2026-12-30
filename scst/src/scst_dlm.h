@@ -112,6 +112,14 @@ struct scst_pr_dlm_data {
 	/* PR_DATA_LOCK LVB. */
 	u8  lvb[PR_DLM_LVB_LEN];
 
+	/* Nexus that acquired the reservation with RESERVE. Protected by dev_pr_mutex. */
+	struct scst_dev_registrant *reserve_issuer;
+
+	/* Local UA destination during LUN setup. Protected by dev_pr_mutex. */
+	struct scst_tgt_dev *login_tgt_dev;
+	/* Unacknowledged slot contents for this login only. */
+	struct list_head login_uas;
+
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
 };
@@ -127,6 +135,7 @@ struct scst_pr_dlm_data {
  * @pr_aptpl:	    persistent reservation APTPL
  * @reserved_by_nodeid: Corosync node ID of the node holding an SPC-2
  *                  reservation. Zero if no SPC-2 reservation is held.
+ * @reserve_issuer: One-based RESERVE issuer slot, zero if unknown or acquired by PREEMPT.
  */
 struct pr_lvb {
 	__be32	nr_registrants;
@@ -138,6 +147,7 @@ struct pr_lvb {
 	u8	pr_aptpl;
 	u8      reserved[3];
 	__be32  reserved_by_nodeid;
+	__be32	reserve_issuer;
 };
 
 /**
@@ -145,12 +155,12 @@ struct pr_lvb {
  * @key:	reservation key
  * @rel_tgt_id:	relative target id
  * @version:	version of this structure
- * @is_holder:	whether or not holding the reservation
+ * @is_holder:	sole holder of a single-holder reservation
  * @tid:	transport ID - up to 228 bytes for iSCSI
- * @registered_by_nodeid: Corosync node ID of the node holding that
- *		made the registration.
+ * @registered_by_nodeid: Corosync node ID recorded on slot assignment.
+ *		For ALL_TG_PT this may identify the creator instead of the nexus.
  * @next_rem_ua_idx: Index to be used when publishing the next UA
- * @pad:	Ensure this struct is a multiple of 8 bytes
+ * @move_ack:	Highest original queue position acknowledged during login
  */
 struct pr_reg_lvb {
 	__be64	key;
@@ -160,7 +170,7 @@ struct pr_reg_lvb {
 	u8	tid[228];
 	__be32  registered_by_nodeid;
 	__be16	next_rem_ua_idx;
-	u8	pad[2];
+	__be16	move_ack;
 };
 
 /**
@@ -168,12 +178,14 @@ struct pr_reg_lvb {
  * @key:	sense key
  * @asc:	additional sense code
  * @ascq:	additional sense code qualifier
+ * @move_idx:	Original one-based queue position of a republished login copy, or zero
  */
 struct dlm_ua_lvb {
 	u8	version;
 	u8	key;
 	u8	asc;
 	u8	ascq;
+	__be16	move_idx;
 };
 
 #endif /* __SCST_PRES_DLM_H */

@@ -3107,6 +3107,7 @@ retry_add:
 			break;
 		}
 
+		scst_pr_finish_tgt_dev(tgt_dev);
 		tgt_dev->inq_changed_ua_needed = inq_changed_ua_needed;
 next:
 		/*
@@ -4706,6 +4707,9 @@ int scst_acg_add_lun(struct scst_acg *acg, struct kobject *parent,
 	if (res != 0)
 		goto out_on_del;
 
+	list_for_each_entry(tgt_dev, &tmp_tgt_dev_list, extra_tgt_dev_list_entry)
+		scst_pr_finish_tgt_dev(tgt_dev);
+
 	if (flags & SCST_ADD_LUN_GEN_UA)
 		scst_report_luns_changed(acg);
 
@@ -5494,6 +5498,8 @@ int scst_tgt_dev_setup_threads(struct scst_tgt_dev *tgt_dev)
 	struct scst_device *dev = tgt_dev->dev;
 	struct scst_async_io_context_keeper *aic_keeper;
 
+	SCST_KUNIT_REDIRECT(scst_tgt_dev_setup_threads, tgt_dev);
+
 	TRACE_ENTRY();
 
 	tgt_dev->thread_index = -1;
@@ -5802,9 +5808,13 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 		dev->not_pr_supporting_tgt_devs_num++;
 	}
 
-	res = scst_pr_init_tgt_dev(tgt_dev);
-	if (res != 0)
-		goto out_dec_free;
+	if (dev->pr_dlm) {
+		scst_pr_set_login_tgt_dev(dev, tgt_dev);
+	} else {
+		res = scst_pr_init_tgt_dev(tgt_dev);
+		if (res != 0)
+			goto out_dec_free;
+	}
 
 	res = scst_tgt_dev_setup_threads(tgt_dev);
 	if (res != 0)
@@ -5825,6 +5835,14 @@ int scst_alloc_add_tgt_dev(struct scst_session *sess,
 	if (res != 0)
 		goto out_detach;
 
+	/* Defer DLM acknowledgment until all fallible setup steps have passed. */
+	if (dev->pr_dlm) {
+		res = scst_pr_init_tgt_dev(tgt_dev);
+		if (res != 0)
+			goto out_sysfs;
+		scst_pr_set_login_tgt_dev(dev, NULL);
+	}
+
 	spin_lock_bh(&dev->dev_lock);
 	list_add_tail(&tgt_dev->dev_tgt_dev_list_entry, &dev->dev_tgt_dev_list);
 	spin_unlock_bh(&dev->dev_lock);
@@ -5844,6 +5862,9 @@ out:
 	TRACE_EXIT_RES(res);
 	return res;
 
+out_sysfs:
+	scst_tgt_dev_sysfs_remove(tgt_dev);
+
 out_detach:
 	if (dev->handler->detach_tgt) {
 		TRACE_DBG("Calling dev handler's detach_tgt(%p)",
@@ -5856,7 +5877,10 @@ out_stop_threads:
 	scst_tgt_dev_stop_threads(tgt_dev);
 
 out_pr_clear:
-	scst_pr_clear_tgt_dev(tgt_dev);
+	if (dev->pr_dlm)
+		scst_pr_set_login_tgt_dev(dev, NULL);
+	else
+		scst_pr_clear_tgt_dev(tgt_dev);
 
 out_dec_free:
 	if (!tgtt->get_initiator_port_transport_id)
@@ -5993,6 +6017,7 @@ int scst_sess_alloc_tgt_devs(struct scst_session *sess)
 	int res = 0;
 	struct scst_acg_dev *acg_dev;
 	struct scst_tgt_dev *tgt_dev;
+	LIST_HEAD(added);
 
 	TRACE_ENTRY();
 
@@ -6005,7 +6030,14 @@ int scst_sess_alloc_tgt_devs(struct scst_session *sess)
 			continue;
 		else if (res != 0)
 			goto out_free;
+		list_add_tail(&tgt_dev->extra_tgt_dev_list_entry, &added);
 	}
+
+	/* A later LUN can roll back all earlier attachments. */
+	if (res)
+		goto out_free;
+	list_for_each_entry(tgt_dev, &added, extra_tgt_dev_list_entry)
+		scst_pr_finish_tgt_dev(tgt_dev);
 
 out:
 	TRACE_EXIT();

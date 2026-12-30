@@ -10,6 +10,7 @@ scst-kunit-scst := \
 	kunit/event/suites/scst_kunit_event_import.o \
 	kunit/event/suites/scst_kunit_event_delivery.o \
 	kunit/lib/suites/scst_kunit_capacity.o \
+	kunit/lib/suites/scst_kunit_pr_ports.o \
 	kunit/lib/suites/scst_kunit_lib.o \
 	kunit/lib/suites/scst_kunit_pr_full_status.o \
 	kunit/lib/suites/scst_kunit_percpu_ref.o \
