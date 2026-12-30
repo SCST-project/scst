@@ -229,7 +229,7 @@ static void scst_dlm_pr_init_reg(struct scst_device *dev,
 	reg->lksb.lksb.sb_lvbptr = (void *)reg->lvb;
 	reg->lksb.lksb.sb_lkid = 0;
 	reg->dlm_idx = -1;
-	reg->registered_by_nodeid = -1;
+	reg->registered_by_nodeid = 0;
 	INIT_LIST_HEAD(&reg->pending_rem_ua_list);
 	INIT_LIST_HEAD(&reg->sent_rem_ua_list);
 }
@@ -568,7 +568,9 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 					       &reg->lksb, 0, reg_name, NULL)
 			    >= 0) {
 				reg->dlm_idx = i;
-				reg->registered_by_nodeid = pr_dlm->local_nodeid;
+				/* Compaction changes the slot, not the UA destination. */
+				if (!reg->registered_by_nodeid)
+					reg->registered_by_nodeid = pr_dlm->local_nodeid;
 				reg->next_rem_ua_idx = 0;
 			}
 		}
