@@ -188,8 +188,21 @@ static void dlm_test_unlock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const c
 	lksb->lksb.sb_lkid = 0;
 }
 
+static void dlm_expect_refresh(struct scst_pr_dlm_data *dlm)
+{
+	KUNIT_EXPECT_TRUE(kunit_get_current_test(), dlm->refresh_pending);
+	KUNIT_EXPECT_TRUE(kunit_get_current_test(), mutex_is_locked(&dlm->ls_mutex));
+}
+
+static int dlm_keep_membership(struct scst_pr_dlm_data *dlm)
+{
+	KUNIT_EXPECT_TRUE(kunit_get_current_test(), mutex_is_locked(&dlm->ls_mutex));
+	return 0;
+}
+
 struct dlm_peer_fixture {
 	struct scst_pr_dlm_data dlm;
+	struct scst_device dev;
 	u32 nodes[2];
 	int toggles;
 	bool downgraded;
@@ -231,6 +244,8 @@ static void scst_dlm_reread_after_peer_update(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, f);
 	test->priv = f;
 	dlm = &f->dlm;
+	dlm->dev = &f->dev;
+	spin_lock_init(&f->dev.dev_lock);
 	mutex_init(&dlm->ls_mutex);
 	dlm->ls = (void *)dlm;
 	f->nodes[0] = 17;
@@ -240,17 +255,23 @@ static void scst_dlm_reread_after_peer_update(struct kunit *test)
 	dlm->participants = ARRAY_SIZE(f->nodes);
 	kunit_activate_static_stub(test, scst_dlm_lock_wait, dlm_peer_lock);
 	dlm_assert_stub(test, scst_dlm_lock_wait, dlm_peer_lock);
+	kunit_activate_static_stub(test, scst_dlm_update_nodeids, dlm_keep_membership);
+	dlm_assert_stub(test, scst_dlm_update_nodeids, dlm_keep_membership);
+	kunit_activate_static_stub(test, scst_dlm_schedule_refresh, dlm_expect_refresh);
+	dlm_assert_stub(test, scst_dlm_schedule_refresh, dlm_expect_refresh);
 	kunit_activate_static_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
 	dlm_assert_stub(test, scst_dlm_remove_lock, dlm_test_unlock);
 
-	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	dlm->reread_pending = true;
+	scst_dlm_release_work(&dlm->release_work.work);
 	KUNIT_EXPECT_EQ(test, f->toggles, 3);
 
 	/* Teardown won PR_LOCK. Do not notify peers after detachment. */
 	f->detach = true;
 	f->downgraded = false;
 	f->toggles = 0;
-	scst_reread_lvb_work(&dlm->reread_lvb_work);
+	dlm->reread_pending = true;
+	scst_dlm_release_work(&dlm->release_work.work);
 	KUNIT_EXPECT_EQ(test, f->toggles, 0);
 	KUNIT_EXPECT_TRUE(test, f->downgraded);
 	mutex_destroy(&dlm->ls_mutex);

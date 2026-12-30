@@ -112,8 +112,8 @@ struct scst_pr_dlm_data {
 	struct work_struct copy_from_dlm_work;
 	struct work_struct copy_to_dlm_work;
 	struct work_struct lvb_upd_work;
-	struct work_struct reread_lvb_work;
 	struct delayed_work release_work;
+	struct delayed_work refresh_work;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and
@@ -131,7 +131,9 @@ struct scst_pr_dlm_data {
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
 	u32 res_generation;
-	/* A published SPC-2 change still needs a peer reread. Protected by ls_mutex. */
+	/* Our copy of the peer's update is stale. Protected by ls_mutex. */
+	bool refresh_pending;
+	/* A published LVB change still needs a peer reread. Protected by ls_mutex. */
 	bool reread_pending;
 	/* Protected by dev_lock, including across res_lock and res_unlock. */
 	bool res_locked;

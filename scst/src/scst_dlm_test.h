@@ -12,8 +12,9 @@ struct workqueue_struct *scst_dlm_create_wq(const char *name, const char *suffix
 int scst_dlm_lock_wait(dlm_lockspace_t *ls, int mode, struct scst_lksb *lksb, int flags,
 		       const char *name, void (*bast)(void *, int));
 void scst_dlm_remove_lock(dlm_lockspace_t *ls, struct scst_lksb *lksb, const char *name);
+void scst_dlm_schedule_refresh(struct scst_pr_dlm_data *pr_dlm);
 void scst_pre_upd_work(struct work_struct *work);
-void scst_reread_lvb_work(struct work_struct *work);
+void scst_dlm_release_work(struct work_struct *work);
 
 int scst_dlm_read_nodeids(char **entries);
 int scst_dlm_update_nodeids(struct scst_pr_dlm_data *pr_dlm);
