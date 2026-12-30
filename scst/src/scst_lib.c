@@ -15763,10 +15763,10 @@ int scst_unlink_and_put(struct path *path)
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
-	res = vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
+	res = vfs_unlink(mnt_user_ns(path->mnt), path->dentry->d_parent->d_inode, path->dentry,
 			 NULL);
 #else
-	res = vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
+	res = vfs_unlink(mnt_idmap(path->mnt), path->dentry->d_parent->d_inode, path->dentry,
 			 NULL);
 #endif
 	path_put(path);
