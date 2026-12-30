@@ -56,6 +56,7 @@
 #include "scst_priv.h"
 #include "scst_pres.h"
 #include "scst_pres_test.h"
+#include "scst_dlm.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
@@ -92,6 +93,11 @@ u32 scst_tid_size(const u8 *tid)
 		return get_unaligned_be16(&tid[2]) + 4;
 	else
 		return TID_COMMON_SIZE;
+}
+
+static bool scst_pr_tid_fits(const struct scst_device *dev, const u8 *tid)
+{
+	return !dev->pr_dlm || scst_tid_size(tid) <= sizeof_field(struct pr_reg_lvb, tid);
 }
 
 /* Secures transport ID by setting 0 in the last byte of ASCII transport IDs */
@@ -416,15 +422,29 @@ struct scst_dev_registrant *scst_pr_alloc_registrant(u32 tid_len, u16 rel_tgt_id
 	return reg;
 }
 
-static void scst_pr_free_registrant(const struct scst_dev_registrant *reg)
+/* Prepare an unlinked record so an import can allocate the whole table first. */
+struct scst_dev_registrant *scst_pr_create_registrant(const u8 *tid, u16 rel_tgt_id,
+						      __be64 key, gfp_t gfp_flags)
 {
+	struct scst_dev_registrant *reg;
+	u32 tid_len = scst_tid_size(tid);
+
+	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
+	if (reg)
+		memcpy(reg->transport_id, tid, tid_len);
+	return reg;
+}
+
+void scst_pr_free_registrant(const struct scst_dev_registrant *reg)
+{
+	SCST_KUNIT_REDIRECT(scst_pr_free_registrant, reg);
 	kfree(reg->transport_id);
 	kfree(reg);
 }
 
 /* Must be called under dev_pr_mutex with a fully populated registrant. */
-static void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
-				    bool dev_lock_locked)
+void scst_pr_link_registrant(struct scst_device *dev, struct scst_dev_registrant *reg,
+			     bool dev_lock_locked)
 {
 	struct scst_tgt_dev *t;
 
@@ -470,10 +490,9 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 						   bool dev_lock_locked)
 {
 	struct scst_dev_registrant *reg;
-	u32 tid_len;
 	gfp_t gfp_flags = dev_lock_locked ? GFP_ATOMIC : GFP_KERNEL;
 
-	if (WARN_ON_ONCE(!dev || !transport_id))
+	if (WARN_ON_ONCE(!dev || !transport_id) || !scst_pr_tid_fits(dev, transport_id))
 		return NULL;
 
 	TRACE_ENTRY();
@@ -497,13 +516,9 @@ struct scst_dev_registrant *scst_pr_add_registrant(struct scst_device *dev,
 		goto out;
 	}
 
-	tid_len = scst_tid_size(transport_id);
-	reg = scst_pr_alloc_registrant(tid_len, rel_tgt_id, key, gfp_flags);
-	if (!reg)
-		goto out;
-
-	memcpy(reg->transport_id, transport_id, tid_len);
-	scst_pr_link_registrant(dev, reg, dev_lock_locked);
+	reg = scst_pr_create_registrant(transport_id, rel_tgt_id, key, gfp_flags);
+	if (reg)
+		scst_pr_link_registrant(dev, reg, dev_lock_locked);
 
 out:
 	TRACE_EXIT_HRES(reg);
@@ -892,7 +907,7 @@ static int scst_pr_do_load_device_file(struct scst_device *dev, const char *file
 			scst_pr_remove_registrants(dev);
 			list_splice_init(&previous, &dev->dev_registrants_list);
 			dev->pr_is_set = was_reserved;
-			res = -ENOMEM;
+			res = scst_pr_tid_fits(dev, tid) ? -ENOMEM : -E2BIG;
 			goto out_close;
 		}
 
@@ -938,7 +953,7 @@ static int scst_pr_load_device_file(struct scst_device *dev)
 		dev->pr_loaded_from_backup = 0;
 		goto out_dump;
 	}
-	if (res == -ENOMEM)
+	if (res == -ENOMEM || res == -E2BIG)
 		goto out;
 
 	rc = res;
@@ -1432,6 +1447,22 @@ void scst_pr_clear_tgt_dev(struct scst_tgt_dev *tgt_dev)
 	TRACE_EXIT();
 }
 
+/* Check the actual port, including each session matched by a wildcard. */
+static int scst_pr_register_port(struct scst_cmd *cmd, const u8 *tid, u16 rel_tgt_id,
+				 __be64 key, bool locked, struct scst_dev_registrant **reg)
+{
+	*reg = scst_pr_add_registrant(cmd->dev, tid, rel_tgt_id, key, locked);
+	if (*reg)
+		return 0;
+	if (!scst_pr_tid_fits(cmd->dev, tid)) {
+		/* INSUFFICIENT REGISTRATION RESOURCES */
+		scst_set_cmd_error(cmd, ILLEGAL_REQUEST, 0x55, 0x04);
+		return -E2BIG;
+	}
+	scst_set_busy(cmd);
+	return -ENOMEM;
+}
+
 /* Called with dev_pr_mutex locked. Might also be called under scst_mutex2. */
 static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_tgt_id,
 					   u8 *buffer, int buffer_size,
@@ -1499,12 +1530,11 @@ static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_t
 
 				reg = scst_pr_find_reg(dev, t->sess->transport_id, rel_tgt_id);
 				if (!reg) {
-					reg = scst_pr_add_registrant(dev, t->sess->transport_id,
-								     rel_tgt_id, action_key, true);
-					if (!reg) {
+					res = scst_pr_register_port(cmd, t->sess->transport_id,
+								    rel_tgt_id, action_key, true,
+								    &reg);
+					if (res) {
 						spin_unlock_bh(&dev->dev_lock);
-						scst_set_busy(cmd);
-						res = -ENOMEM;
 						goto out;
 					}
 				} else if (reg->key != action_key) {
@@ -1528,13 +1558,10 @@ static int scst_pr_register_with_spec_i_pt(struct scst_cmd *cmd, const u16 rel_t
 				reg->rollback_key = reg->key;
 				reg->key = action_key;
 			} else {
-				reg = scst_pr_add_registrant(dev, transport_id, rel_tgt_id,
-							     action_key, false);
-				if (!reg) {
-					scst_set_busy(cmd);
-					res = -ENOMEM;
+				res = scst_pr_register_port(cmd, transport_id, rel_tgt_id,
+							    action_key, false, &reg);
+				if (res)
 					goto out;
-				}
 			}
 
 			list_add_tail(&reg->aux_list_entry, rollback_list);
@@ -1646,13 +1673,10 @@ static int scst_pr_register_on_tgt_id(struct scst_cmd *cmd, const u16 rel_tgt_id
 
 		action_key = get_unaligned((__be64 *)&buffer[8]);
 
-		reg = scst_pr_add_registrant(cmd->dev, cmd->sess->transport_id, rel_tgt_id,
-					     action_key, false);
-		if (!reg) {
-			res = -ENOMEM;
-			scst_set_busy(cmd);
+		res = scst_pr_register_port(cmd, cmd->sess->transport_id, rel_tgt_id,
+					    action_key, false, &reg);
+		if (res)
 			goto out;
-		}
 
 		list_add_tail(&reg->aux_list_entry, rollback_list);
 	}
@@ -2050,12 +2074,9 @@ void scst_pr_register_and_move(struct scst_cmd *cmd, u8 *buffer, int buffer_size
 
 	reg_move = scst_pr_find_reg(dev, transport_id_move, rel_tgt_id_move);
 	if (!reg_move) {
-		reg_move = scst_pr_add_registrant(dev, transport_id_move, rel_tgt_id_move,
-						  action_key, false);
-		if (!reg_move) {
-			scst_set_busy(cmd);
+		if (scst_pr_register_port(cmd, transport_id_move, rel_tgt_id_move,
+					  action_key, false, &reg_move))
 			goto out;
-		}
 	} else if (reg_move->key != action_key) {
 		TRACE_PR("Changing key for reg %p", reg);
 		reg_move->key = action_key;
@@ -3060,6 +3081,10 @@ int scst_pr_state_store(struct scst_device *dev, const char *buf, size_t count)
 			reg = scst_pr_parse_registrant(line, &regs, &holder);
 			if (IS_ERR(reg)) {
 				res = PTR_ERR(reg);
+				goto out_unlock;
+			}
+			if (!scst_pr_tid_fits(dev, reg->transport_id)) {
+				res = -E2BIG;
 				goto out_unlock;
 			}
 			nr_regs++;

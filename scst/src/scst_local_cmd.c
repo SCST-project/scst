@@ -25,6 +25,7 @@
 #include "scst_local_cmd.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 
 enum scst_exec_res scst_report_luns_local(struct scst_cmd *cmd)
 {
@@ -621,10 +622,10 @@ enum scst_exec_res scst_maintenance_out(struct scst_cmd *cmd)
 	return res;
 }
 
-enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
+static enum scst_exec_res scst_reserve_release(struct scst_cmd *cmd, bool reserve)
 {
-	enum scst_exec_res res = SCST_EXEC_NOT_COMPLETED;
-	struct scst_device *dev;
+	enum scst_exec_res res = SCST_EXEC_COMPLETED;
+	struct scst_device *dev = cmd->dev;
 	struct scst_lksb pr_lksb;
 
 	TRACE_ENTRY();
@@ -643,126 +644,66 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 		goto out_done;
 	}
 
-	dev = cmd->dev;
-
 	/*
-	 * There's no need to block this device, even for
-	 * SCST_TST_0_SINGLE_TASK_SET, or anyhow else protect reservations
-	 * changes, because:
-	 *
-	 * 1. The reservation changes are (rather) atomic, i.e., in contrast
-	 *    to persistent reservations, don't have any invalid intermediate
-	 *    states during being changed.
-	 *
-	 * 2. It's a duty of initiators to ensure order of regular commands
-	 *    around the reservation command either by ORDERED attribute, or by
-	 *    queue draining, or etc. For case of SCST_TST_0_SINGLE_TASK_SET
-	 *    there are no target drivers which can ensure even for ORDERED
-	 *    commands order of their delivery, so, because initiators know
-	 *    it, also there's no point to do any extra protection actions.
+	 * A refresh can install the first registrant while we wait for
+	 * PR_LOCK. In cluster mode res_lock takes dev_pr_mutex after the
+	 * grant and before dev_lock. Take it here for local devices.
 	 */
+	if (!dev->pr_dlm)
+		scst_pr_read_lock(dev);
+	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 
+	lockdep_assert_pr_read_lock_held(dev);
 	if (!list_empty(&dev->dev_registrants_list)) {
 		if (scst_pr_crh_case(cmd))
-			goto out_completed;
-
-		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
-		goto out_done;
+			cmd->completed = 1;
+		else
+			scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
+	} else if (scst_is_not_reservation_holder(dev, cmd->sess)) {
+		if (reserve) {
+			scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
+		} else {
+			/* SPC-2 requires GOOD for RELEASE by a non-holder. */
+			cmd->status = 0;
+			cmd->msg_status = 0;
+			cmd->host_status = DID_OK;
+			cmd->driver_status = 0;
+			cmd->completed = 1;
+		}
+	} else {
+		if (reserve)
+			scst_reserve_dev(dev, cmd->sess);
+		else
+			scst_clear_dev_reservation(dev);
+		res = SCST_EXEC_NOT_COMPLETED;
 	}
 
-	scst_res_lock(dev, &pr_lksb);
-	if (scst_is_not_reservation_holder(dev, cmd->sess)) {
-		scst_res_unlock(dev, &pr_lksb);
-		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
-		goto out_done;
-	}
-	scst_reserve_dev(dev, cmd->sess);
 	scst_res_unlock(dev, &pr_lksb);
+	if (!dev->pr_dlm)
+		scst_pr_read_unlock(dev);
+	if (res == SCST_EXEC_NOT_COMPLETED)
+		goto out;
 
+out_done:
+	cmd->scst_cmd_done(cmd, SCST_CMD_STATE_DEFAULT, SCST_CONTEXT_SAME);
 out:
 	TRACE_EXIT_RES(res);
 	return res;
+}
 
-out_completed:
-	cmd->completed = 1;
-
-out_done:
-	/* Report the result */
-	cmd->scst_cmd_done(cmd, SCST_CMD_STATE_DEFAULT, SCST_CONTEXT_SAME);
-	res = SCST_EXEC_COMPLETED;
-	goto out;
+enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
+{
+	return scst_reserve_release(cmd, true);
 }
 
 enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 {
-	enum scst_exec_res res = SCST_EXEC_NOT_COMPLETED;
-	struct scst_device *dev;
-	struct scst_lksb pr_lksb;
-
-	TRACE_ENTRY();
-
-	if (cmd->sess->sess_mq) {
-		PRINT_WARNING_ONCE("MQ session (%p) from initiator %s (tgt %s), reservations not supported",
-				   cmd->sess, cmd->sess->initiator_name, cmd->sess->tgt->tgt_name);
-		scst_set_cmd_error(cmd, SCST_LOAD_SENSE(scst_sense_invalid_opcode));
-		goto out_done;
-	}
-
-	dev = cmd->dev;
-
-	/*
-	 * See comment in scst_reserve_local() why no dev blocking or any
-	 * other protection is needed here.
-	 */
-
-	if (!list_empty(&dev->dev_registrants_list)) {
-		if (scst_pr_crh_case(cmd))
-			goto out_completed;
-
-		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
-		goto out_done;
-	}
-
-	scst_res_lock(dev, &pr_lksb);
-
-	/*
-	 * The device could be RELEASED behind us, if RESERVING session
-	 * is closed (see scst_free_tgt_dev()), but this actually doesn't
-	 * matter, so use lock and no retest for DEV_RESERVED bits again
-	 */
-	if (scst_is_not_reservation_holder(dev, cmd->sess)) {
-		/*
-		 * SPC-2 requires to report SCSI status GOOD if a RELEASE
-		 * command fails because a reservation is held by another
-		 * session.
-		 */
-		res = SCST_EXEC_COMPLETED;
-		cmd->status = 0;
-		cmd->msg_status = 0;
-		cmd->host_status = DID_OK;
-		cmd->driver_status = 0;
-		cmd->completed = 1;
-	} else {
-		scst_clear_dev_reservation(dev);
-	}
-
-	scst_res_unlock(dev, &pr_lksb);
-
-	if (res == SCST_EXEC_COMPLETED)
-		goto out_done;
-
-out:
-	TRACE_EXIT_RES(res);
-	return res;
-
-out_completed:
-	cmd->completed = 1;
-
-out_done:
-	res = SCST_EXEC_COMPLETED;
-	/* Report the result */
-	cmd->scst_cmd_done(cmd, SCST_CMD_STATE_DEFAULT, SCST_CONTEXT_SAME);
-	goto out;
+	return scst_reserve_release(cmd, false);
 }
 
 /* No locks, no IRQ or IRQ-disabled context allowed */
@@ -917,6 +858,14 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	dev->cl_ops->pr_write_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_set_busy(cmd);
+		goto out_unlock;
+	}
+	if (dev->pr_dlm && scst_dlm_pr_conflict(pr_lksb.pr_dlm)) {
+		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
+		goto out_unlock;
+	}
 
 	/*
 	 * Check if tgt_dev already registered. Also by this check we make

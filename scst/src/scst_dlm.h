@@ -37,6 +37,21 @@
 #define PR_REG_LOCK		"pr_reg_%02d"
 #define PR_REG_UA_LOCK		"pr_reg_%02d_ua_%02d"
 
+/* Version 2 identifies successive SPC-2 reservations by the same node. */
+#define SCST_PR_LVB_VERSION	2
+
+/* DLM retains both the status block and the callback argument. */
+struct scst_dlm_request {
+	struct dlm_lksb lksb;
+	struct completion completion;
+	struct completion drained;
+	/* Only notification locks have a blocking callback. */
+	struct scst_lksb *notify;
+	struct list_head entry;
+	dlm_lockspace_t *ls;
+	struct work_struct reap_work;
+};
+
 /*
  * Data members needed for managing PR data via the DLM.
  *
@@ -97,7 +112,8 @@ struct scst_pr_dlm_data {
 	struct work_struct copy_from_dlm_work;
 	struct work_struct copy_to_dlm_work;
 	struct work_struct lvb_upd_work;
-	struct work_struct reread_lvb_work;
+	struct delayed_work release_work;
+	struct delayed_work refresh_work;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and
@@ -114,6 +130,17 @@ struct scst_pr_dlm_data {
 
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
+	u32 res_generation;
+	/* Our copy of the peer's update is stale. Protected by ls_mutex. */
+	bool refresh_pending;
+	/* A published LVB change still needs a peer reread. Protected by ls_mutex. */
+	bool reread_pending;
+	/* At least one remote UA still needs publication. Protected by ls_mutex. */
+	bool ua_pending;
+	/* Protected by dev_lock, including across res_lock and res_unlock. */
+	bool res_locked;
+	u32 release_nodeid;
+	u32 release_generation;
 };
 
 /**
@@ -127,6 +154,8 @@ struct scst_pr_dlm_data {
  * @pr_aptpl:	    persistent reservation APTPL
  * @reserved_by_nodeid: Corosync node ID of the node holding an SPC-2
  *                  reservation. Zero if no SPC-2 reservation is held.
+ * @res_generation: Incremented on each new SPC-2 reservation, even when
+ *                  the same node acquires it again.
  */
 struct pr_lvb {
 	__be32	nr_registrants;
@@ -138,7 +167,24 @@ struct pr_lvb {
 	u8	pr_aptpl;
 	u8      reserved[3];
 	__be32  reserved_by_nodeid;
+	__be32	res_generation;
 };
+
+/* PR_LOCK and PW keep this snapshot stable until the command downgrades. */
+static inline bool scst_dlm_valid_reservation_lvb(const struct scst_pr_dlm_data *pr_dlm)
+{
+	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
+
+	return !(pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
+	       lvb->version == SCST_PR_LVB_VERSION;
+}
+
+static inline bool scst_dlm_pr_conflict(const struct scst_pr_dlm_data *pr_dlm)
+{
+	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
+
+	return scst_dlm_valid_reservation_lvb(pr_dlm) && lvb->reserved_by_nodeid;
+}
 
 /**
  * struct pr_reg_lvb - PR_REG_LOCK LVB data format

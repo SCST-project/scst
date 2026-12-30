@@ -2052,13 +2052,10 @@ int scst_set_thr_cpu_mask(struct scst_cmd_threads *cmd_threads,
 
 struct scst_pr_dlm_data;
 
-/*
- * DLM lock status block with completion for notifying completion of
- * synchronous DLM lock operations.
- */
+/* The caller may go away before DLM dispatches the cancellation AST. */
 struct scst_lksb {
-	struct dlm_lksb  lksb;
-	struct completion completion;
+	struct dlm_lksb lksb;
+	struct scst_dlm_request *request;
 	struct scst_pr_dlm_data *pr_dlm;
 };
 
@@ -2698,9 +2695,9 @@ struct scst_dev_registrant {
 	struct list_head pending_rem_ua_list;
 
 	/*
-	 * List of UNIT ATTENTIONs already sent by this node to this registrant on a remote node
-	 *
-	 * Once the remote node clears next_rem_ua_idx, we can discard the entries.
+	 * Published UNIT ATTENTIONs for a remote registrant, including
+	 * entries imported from other senders. Keep them in slot order
+	 * until the destination clears next_rem_ua_idx.
 	 */
 	struct list_head sent_rem_ua_list;
 

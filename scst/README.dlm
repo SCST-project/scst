@@ -34,6 +34,12 @@ t10_dev_id. Enabling cluster_mode selects DLM-backed persistent-reservation
 handling and may create or join the lockspace derived from that identifier.
 
 
+The version 2 PR data LVB records an SPC-2 reservation generation. A node
+retrying a reset uses it to distinguish a replacement reservation on the
+same node. Nodes using different PR data versions cannot share a lockspace.
+Upgrade all nodes serving the device together and release the old lockspace
+before rejoining.
+
 Startup and shutdown ordering
 -----------------------------
 
