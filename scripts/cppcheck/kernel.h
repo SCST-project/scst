@@ -100,6 +100,10 @@
 	kvmalloc_array(count, sizeof(type), scst_cppcheck_gfp(__VA_ARGS__))
 #define kvzalloc_objs(type, count, ...) \
 	kvcalloc(count, sizeof(type), scst_cppcheck_gfp(__VA_ARGS__))
+/* Match __alloc_flex's size_t count and leave counted_by metadata to the compiler. */
+#define kzalloc_flex(type, member, count, ...) \
+	kzalloc(struct_size_t(typeof(type), member, (size_t)(count)), \
+		scst_cppcheck_gfp(__VA_ARGS__))
 
 #define __stringify_1(x...) #x
 #define __stringify(x...) __stringify_1(x)
@@ -149,6 +153,15 @@
 #define hlist_for_each_entry_safe(pos, n, head, member) \
 	for (pos = hlist_entry_safe((head)->first, typeof(*pos), member); \
 	     pos && ((n = pos->member.next), 1); pos = hlist_entry_safe(n, typeof(*pos), member))
+/* A detached llist starts at the first node. The safe iterator saves the
+ * next enclosing object before the loop body can free the current one.
+ */
+#define llist_for_each_entry(pos, node, member) \
+	for (pos = hlist_entry_safe(node, typeof(*pos), member); \
+	     pos; pos = hlist_entry_safe(pos->member.next, typeof(*pos), member))
+#define llist_for_each_entry_safe(pos, n, node, member) \
+	for (pos = hlist_entry_safe(node, typeof(*pos), member); \
+	     pos && ((n = hlist_entry_safe(pos->member.next, typeof(*n), member)), 1); pos = n)
 /* Follow sg_next rather than assuming physically contiguous entries. */
 #define for_each_sg(sglist, sg, nr, i) \
 	for (i = 0, sg = (sglist); i < (nr); i++, sg = sg_next(sg))
