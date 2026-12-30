@@ -68,20 +68,20 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 	return get_file(f->backup);
 }
 
-/* The lookup stub must match the output argument of scst_kern_path(). */
-/* cppcheck-suppress constParameterCallback symbolName=path */
 static int pr_file_lookup(const char *name, unsigned int flags, struct path *path)
 {
 	const struct pr_file_fixture *f = kunit_get_current_test()->priv;
+	const struct file *file;
 
 	if (name == f->dev.pr_file_name1 && !f->backup_writes)
 		return -ENOENT;
+	file = name == f->dev.pr_file_name1 ? f->backup : f->primary;
+	*path = file->f_path;
+	path_get(path);
 	return 0;
 }
 
-/* The real unlink callback takes a mutable path for path_put(). */
-/* cppcheck-suppress constParameterCallback symbolName=path */
-static int pr_file_unlink(struct path *path)
+static int pr_file_unlink(const struct path *path, const struct dentry *parent, const char *name)
 {
 	return -EROFS;
 }
@@ -99,11 +99,11 @@ static int pr_file_init(struct kunit *test)
 	kunit_activate_static_stub(test, scst_file_or_bdev_size, pr_file_size);
 	kunit_activate_static_stub(test, scst_filp_open, pr_file_open);
 	kunit_activate_static_stub(test, scst_kern_path, pr_file_lookup);
-	kunit_activate_static_stub(test, scst_unlink_and_put, pr_file_unlink);
+	kunit_activate_static_stub(test, scst_unlink_locked, pr_file_unlink);
 	if (kunit_hooks.get_static_stub_address(test, scst_file_or_bdev_size) != pr_file_size ||
 	    kunit_hooks.get_static_stub_address(test, scst_filp_open) != pr_file_open ||
 	    kunit_hooks.get_static_stub_address(test, scst_kern_path) != pr_file_lookup ||
-	    kunit_hooks.get_static_stub_address(test, scst_unlink_and_put) != pr_file_unlink)
+	    kunit_hooks.get_static_stub_address(test, scst_unlink_locked) != pr_file_unlink)
 		return -ENOMEM;
 
 	scst_pr_init(&f->dev);
@@ -668,6 +668,7 @@ static void pr_file_short_active_header(struct kunit *test)
 
 static void pr_file_unlink_error(struct kunit *test)
 {
+	pr_file_setup_io(test);
 	KUNIT_EXPECT_EQ(test, scst_remove_file("primary"), -EROFS);
 }
 

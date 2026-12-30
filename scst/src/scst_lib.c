@@ -15749,33 +15749,68 @@ out_unlock:
 	TRACE_EXIT();
 }
 
-/* Abstract vfs_unlink() for different kernel versions (as possible) */
-
+/* Revalidate the lookup after taking the parent lock. */
 SCST_KUNIT_VISIBLE
-int scst_unlink_and_put(struct path *path)
+int scst_unlink_locked(const struct path *path, const struct dentry *parent, const char *name)
 {
-	int res;
+	struct dentry *child = path->dentry;
+	struct inode *dir = parent->d_inode;
 
-	SCST_KUNIT_REDIRECT(scst_unlink_and_put, path);
+	SCST_KUNIT_REDIRECT(scst_unlink_locked, path, parent, name);
+
+	if (child->d_parent != parent || d_unhashed(child) || child == path->mnt->mnt_root)
+		return -ESTALE;
+	if (name) {
+		const char *base = kbasename(name);
+
+		if (child->d_name.len != strlen(base) ||
+		    memcmp(child->d_name.name, base, child->d_name.len))
+			return -ESTALE;
+	}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
-	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
+	return vfs_unlink(dir, child, NULL);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
-	res = vfs_unlink(mnt_user_ns(path->mnt), path->dentry->d_parent->d_inode, path->dentry,
-			 NULL);
+	return vfs_unlink(mnt_user_ns(path->mnt), dir, child, NULL);
 #else
-	res = vfs_unlink(mnt_idmap(path->mnt), path->dentry->d_parent->d_inode, path->dentry,
-			 NULL);
+	return vfs_unlink(mnt_idmap(path->mnt), dir, child, NULL);
 #endif
-	path_put(path);
+}
+
+static int scst_unlink_path(const struct path *path, const char *name)
+{
+	struct dentry *parent;
+	struct inode *dir;
+	int res;
+
+	res = mnt_want_write(path->mnt);
+	if (res)
+		return res;
+	parent = dget_parent(path->dentry);
+	dir = parent->d_inode;
+	/* 5955102c9984 ("wrappers for ->i_mutex access") # v4.5. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+#else
+	mutex_lock_nested(&dir->i_mutex, I_MUTEX_PARENT);
+#endif
+	res = scst_unlink_locked(path, parent, name);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
+	inode_unlock(dir);
+#else
+	mutex_unlock(&dir->i_mutex);
+#endif
+	mnt_drop_write(path->mnt);
+	dput(parent);
 	return res;
 }
 
 void scst_vfs_unlink_and_put(struct path *path)
 {
-	scst_unlink_and_put(path);
+	scst_unlink_path(path, NULL);
+	path_put(path);
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
@@ -15896,10 +15931,12 @@ int scst_remove_file(const char *name)
 	TRACE_ENTRY();
 
 	res = scst_kern_path(name, 0, &path);
-	if (!res)
-		res = scst_unlink_and_put(&path);
-	else
+	if (!res) {
+		res = scst_unlink_path(&path, name);
+		path_put(&path);
+	} else {
 		TRACE_DBG("Unable to lookup file '%s' - error %d", name, res);
+	}
 
 	TRACE_EXIT_RES(res);
 	return res;

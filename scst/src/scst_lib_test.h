@@ -8,7 +8,8 @@
 
 struct scst_write_same_priv;
 
-int scst_unlink_and_put(struct path *path);
+int scst_unlink_locked(const struct path *path, const struct dentry *parent, const char *name);
+
 int sg_copy_elem(struct scatterlist **pdst_sg, size_t *pdst_len,
 		 size_t *pdst_offs, struct scatterlist *src_sg, size_t copy_len);
 int sg_cmp_elem(struct scatterlist **pdst_sg, size_t *pdst_len,
