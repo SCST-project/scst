@@ -833,6 +833,30 @@ static void scst_dlm_lock_reg(dlm_lockspace_t *ls, struct scst_dev_registrant *r
 }
 
 /*
+ * A peer may have consumed the batch without notifying us. Resolve that
+ * ambiguity while the old slot still identifies this registration. The
+ * command has already removed another registrant, so we cannot abandon
+ * compaction on a transient conversion failure.
+ */
+static void scst_dlm_take_unread_uas(dlm_lockspace_t *ls, struct scst_dev_registrant *reg,
+				     __be64 published_key, struct list_head *unread)
+{
+	char name[32];
+
+	if (!reg->next_rem_ua_idx || list_empty(&reg->sent_rem_ua_list))
+		return;
+
+	snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+	scst_dlm_lock_reg(ls, reg, DLM_LOCK_PW, name);
+
+	if (scst_dlm_uas_acknowledged(reg, published_key))
+		scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
+	else
+		list_splice_init(&reg->sent_rem_ua_list, unread);
+	reg->next_rem_ua_idx = 0;
+}
+
+/*
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
  */
@@ -841,7 +865,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	struct scst_dev_registrant *reg;
-	struct scst_dlm_rem_ua *ua;
+	struct scst_dlm_rem_ua *ua, *tmp;
 	char reg_name[32];
 	u32 nr_registrants, tid_size;
 
@@ -862,8 +886,18 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
-		if (reg->dlm_idx >= nr_registrants)
+		/*
+		 * REGISTER AND MOVE may already have changed reg->key. Save
+		 * the key that identified this batch before PW reloads the slot.
+		 */
+		struct pr_reg_lvb *reg_lvb = (void *)reg->lvb;
+		__be64 published_key = reg_lvb->key;
+		LIST_HEAD(unread);
+
+		if (reg->dlm_idx >= nr_registrants) {
+			scst_dlm_take_unread_uas(ls, reg, published_key, &unread);
 			scst_dlm_pr_rm_reg_ls(ls, reg, false);
+		}
 		if (reg->dlm_idx < 0) {
 			int i = scst_get_available_dlm_idx(dev);
 
@@ -875,16 +909,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 				reg->registered_by_nodeid = pr_dlm->local_nodeid;
 			reg->next_rem_ua_idx = 0;
 		}
-	}
-
-	list_for_each_entry(reg, &dev->dev_registrants_list,
-			    dev_registrants_list_entry) {
-		/*
-		 * REGISTER AND MOVE may already have changed reg->key. Save
-		 * the key that identified this batch before PW reloads the slot.
-		 */
-		struct pr_reg_lvb *reg_lvb = (void *)reg->lvb;
-		__be64 published_key = reg_lvb->key;
 
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, reg->dlm_idx);
 		scst_dlm_lock_reg(ls, reg, DLM_LOCK_PW, reg_name);
@@ -915,10 +939,16 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			scst_dlm_clear_ua_list(ls, &reg->sent_rem_ua_list);
 
 		/*
-		 * Do we have UA's to deliver for this registrant?
-		 *
-		 * If so, generate a lock and keep a record of it.
+		 * The old slot already advertised these UAs. Finish moving them
+		 * under PR_DATA_LOCK before publishing the replacement slot.
+		 * There may be no further PR OUT before this node detaches.
 		 */
+		list_for_each_entry_safe(ua, tmp, &unread, rem_ua_list_entry) {
+			scst_dlm_rm_rem_ua_ls(ls, ua);
+			while (!scst_dlm_pr_reg_send_rem_ua(dev, ls, reg, ua))
+				schedule_timeout_uninterruptible(HZ / 10);
+		}
+
 		while (!list_empty(&reg->pending_rem_ua_list)) {
 			ua = list_first_entry(&reg->pending_rem_ua_list,
 					      struct scst_dlm_rem_ua, rem_ua_list_entry);
@@ -2450,7 +2480,7 @@ static void scst_dlm_pr_reg_release_rem_ua(struct scst_dlm_rem_ua *ua)
  * scst_dlm_pr_reg_send_rem_ua - send a unit attention to the registrant on a remote node
  *
  * Move the UA to the sent list only after publishing its LVB. A failed
- * attempt leaves it on the pending list for the next update.
+ * attempt leaves it on the caller's list for retry.
  */
 static bool scst_dlm_pr_reg_send_rem_ua(struct scst_device *dev, dlm_lockspace_t *ls,
 					struct scst_dev_registrant *reg, struct scst_dlm_rem_ua *ua)
