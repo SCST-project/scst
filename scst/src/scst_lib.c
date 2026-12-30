@@ -15749,71 +15749,235 @@ out_unlock:
 	TRACE_EXIT();
 }
 
-/* Abstract vfs_unlink() for different kernel versions (as possible) */
+SCST_KUNIT_VISIBLE
+struct dentry *scst_start_creating_path(const char *name, struct path *parent)
+{
+	SCST_KUNIT_REDIRECT(scst_start_creating_path, name, parent);
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	/* Resolve the name in the same context as scst_filp_open(). */
+	if (tsk_is_kthread(current)) {
+		scoped_with_init_fs()
+			return start_creating_path(AT_FDCWD, name, parent, 0);
+	}
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	/* 3d18f80ce181 ("VFS: rename kern_path_locked() and related functions.") */
+	return start_creating_path(AT_FDCWD, name, parent, 0);
+#else
+	return kern_path_create(AT_FDCWD, name, parent, 0);
+#endif
+}
 
 SCST_KUNIT_VISIBLE
-int scst_unlink_and_put(struct path *path)
+int scst_link_locked(const struct file *file, const struct path *parent, struct dentry *child)
 {
-	int res;
+	struct dentry *src = file->f_path.dentry;
+	struct inode *inode = parent->dentry->d_inode;
 
-	SCST_KUNIT_REDIRECT(scst_unlink_and_put, path);
+	SCST_KUNIT_REDIRECT(scst_link_locked, file, parent, child);
 
+	/* 6521f8917082 (v5.12), abf08576afe3 (v6.3), f7a70a9fc136 (RHEL 9.6). */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
-	res = vfs_unlink(path->dentry->d_parent->d_inode, path->dentry, NULL);
+	return vfs_link(src, inode, child, NULL);
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
 	(!defined(RHEL_RELEASE_CODE) ||				\
 	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
-	res = vfs_unlink(&init_user_ns, path->dentry->d_parent->d_inode, path->dentry,
-			 NULL);
+	return vfs_link(src, mnt_user_ns(parent->mnt), inode, child, NULL);
 #else
-	res = vfs_unlink(&nop_mnt_idmap, path->dentry->d_parent->d_inode, path->dentry,
-			 NULL);
+	return vfs_link(src, mnt_idmap(parent->mnt), inode, child, NULL);
 #endif
-	path_put(path);
+}
+
+SCST_KUNIT_VISIBLE
+void scst_end_creating_path(struct path *parent, struct dentry *child)
+{
+	SCST_KUNIT_REDIRECT(scst_end_creating_path, parent, child);
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	end_creating_path(parent, child);
+#else
+	done_path_create(parent, child);
+#endif
+}
+
+int scst_sync_directory(const struct path *parent)
+{
+	struct file *dir;
+	int res;
+
+	SCST_KUNIT_REDIRECT(scst_sync_directory, parent);
+
+	dir = dentry_open(parent, O_RDONLY | O_DIRECTORY, current_cred());
+	if (IS_ERR(dir))
+		return PTR_ERR(dir);
+	res = vfs_fsync(dir, 0);
+	filp_close(dir, NULL);
 	return res;
+}
+
+/* The open file pins the mount and identifies the target even through symlinks. */
+int scst_sync_file_parent(const struct file *file)
+{
+	struct path parent = { .mnt = file->f_path.mnt };
+	umode_t mode = file_inode(file)->i_mode;
+	int res;
+
+	if (S_ISBLK(mode))
+		return 0;
+	if (!S_ISREG(mode))
+		return -EINVAL;
+
+	parent.dentry = dget_parent(file->f_path.dentry);
+	res = scst_sync_directory(&parent);
+	dput(parent.dentry);
+	return res;
+}
+
+/* Publish a staged file without replacing a name created by another writer. */
+int scst_link_tmpfile(const struct file *file, const char *name)
+{
+	struct dentry *child;
+	struct path parent;
+	int res = -EXDEV;
+
+	SCST_KUNIT_REDIRECT(scst_link_tmpfile, file, name);
+
+	child = scst_start_creating_path(name, &parent);
+	if (IS_ERR(child))
+		return PTR_ERR(child);
+
+	if (file->f_path.mnt == parent.mnt)
+		res = scst_link_locked(file, &parent, child);
+
+	/* Drop the creation lock before syncing the directory entry. */
+	if (!res)
+		path_get(&parent);
+	scst_end_creating_path(&parent, child);
+	if (res)
+		return res;
+
+	res = scst_sync_directory(&parent);
+	path_put(&parent);
+	return res;
+}
+
+/* Revalidate the lookup after taking the parent lock. */
+SCST_KUNIT_VISIBLE
+int scst_unlink_locked(const struct path *path, const struct dentry *parent, const char *name)
+{
+	struct dentry *child = path->dentry;
+	struct inode *dir = parent->d_inode;
+
+	SCST_KUNIT_REDIRECT(scst_unlink_locked, path, parent, name);
+
+	if (child->d_parent != parent || d_unhashed(child) || child == path->mnt->mnt_root)
+		return -ESTALE;
+	if (name) {
+		const char *base = kbasename(name);
+
+		if (child->d_name.len != strlen(base) ||
+		    memcmp(child->d_name.name, base, child->d_name.len))
+			return -ESTALE;
+	}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
+	return vfs_unlink(dir, child, NULL);
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0) &&		\
+	(!defined(RHEL_RELEASE_CODE) ||				\
+	 RHEL_RELEASE_CODE - 0 < RHEL_RELEASE_VERSION(9, 6))
+	return vfs_unlink(mnt_user_ns(path->mnt), dir, child, NULL);
+#else
+	return vfs_unlink(mnt_idmap(path->mnt), dir, child, NULL);
+#endif
+}
+
+/* The caller pins the mount and child until after any directory sync. */
+int scst_unlink_path(const struct path *path, const char *name, bool single_link, int *sync_error)
+{
+	struct path parent = { .mnt = path->mnt };
+	const struct inode *inode = path->dentry->d_inode;
+	struct inode *dir;
+	int res;
+
+	res = mnt_want_write(path->mnt);
+	if (res)
+		return res;
+	parent.dentry = dget_parent(path->dentry);
+	dir = parent.dentry->d_inode;
+	/* 5955102c9984 ("wrappers for ->i_mutex access") # v4.5. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+#else
+	mutex_lock_nested(&dir->i_mutex, I_MUTEX_PARENT);
+#endif
+	if (single_link && (!S_ISREG(inode->i_mode) || inode->i_nlink != 1))
+		res = -EMLINK;
+	else
+		res = scst_unlink_locked(path, parent.dentry, name);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
+	inode_unlock(dir);
+#else
+	mutex_unlock(&dir->i_mutex);
+#endif
+	mnt_drop_write(path->mnt);
+	if (!res && sync_error)
+		*sync_error = scst_sync_directory(&parent);
+	dput(parent.dentry);
+	return res;
+}
+
+/* Only remove the temporary name we created, even after linking the image. */
+int scst_unlink_tmpfile(const struct file *file, const char *name)
+{
+	return scst_unlink_path(&file->f_path, name, false, NULL);
 }
 
 void scst_vfs_unlink_and_put(struct path *path)
 {
-	scst_unlink_and_put(path);
+	scst_unlink_path(path, NULL, false, NULL);
+	path_put(path);
 }
 EXPORT_SYMBOL(scst_vfs_unlink_and_put);
 
-static int scst_write_backup(struct file *file, const void *buf, size_t len)
+static int scst_write_backup(struct file *file, const void *buf, size_t len,
+			     int (*finish)(struct file *file, loff_t pos))
 {
 	loff_t pos = 0;
 	ssize_t res = kernel_write(file, buf, len, &pos);
 
 	if (res != len)
 		return res < 0 ? res : -EIO;
+	if (finish) {
+		res = finish(file, pos);
+		if (res)
+			return res;
+	}
 	return vfs_fsync(file, 0);
 }
 
 int scst_backup_file(const char *src, const char *dest)
 {
-	return scst_backup_file_checked(src, dest, 0, NULL);
+	if (!src || !dest)
+		return -EINVAL;
+	return scst_backup_file_checked(src, dest, scst_file_or_bdev_size(src), NULL, NULL, NULL);
 }
 
-/* Skip rejected images before opening the destination. Propagate all I/O errors. */
-int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
-			     bool (*valid)(const u8 *buf, size_t len))
+/* Copy only the valid prefix and finish it before signing the destination. */
+int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size,
+			     size_t (*image_size)(const u8 *buf, size_t len),
+			     int (*finish)(struct file *file, loff_t pos),
+			     bool *recover_from_backup)
 {
 	int res = 0;
-	loff_t file_size, pos;
+	loff_t pos;
 	u8 *buf = NULL, first;
 	struct file *file_src = NULL, *file_dest = NULL;
 
 	TRACE_ENTRY();
 
-	if (!src || !dest) {
-		res = -EINVAL;
-		PRINT_ERROR("%s", "Invalid persistent files path - backup skipped");
-		goto out;
-	}
-
 	TRACE_DBG("Copying '%s' into '%s'", src, dest);
 
-	file_size = scst_file_or_bdev_size(src);
 	/* A first save or an interrupted truncate has no data to back up. */
 	if (file_size == -ENOENT || file_size == 0)
 		goto out;
@@ -15822,14 +15986,21 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 		goto out;
 	}
 
-	if (limit && file_size >= limit)
-		goto out;
-
 	file_src = scst_filp_open(src, O_RDONLY, 0);
 	if (IS_ERR(file_src)) {
 		res = PTR_ERR(file_src);
 		TRACE_DBG("Unable to open file '%s' - error %d", src, res);
 		goto out;
+	}
+
+	/*
+	 * Even after reload, a visible PR image can be the result of a
+	 * failed directory sync. Make its name durable before rotating.
+	 */
+	if (recover_from_backup) {
+		res = scst_sync_file_parent(file_src);
+		if (res)
+			goto out_close;
 	}
 
 	buf = vmalloc(file_size);
@@ -15847,10 +16018,19 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 		goto out_close;
 	}
 
-	if (valid && !valid(buf, file_size)) {
-		res = 0;
-		goto out_close;
+	if (image_size) {
+		size_t len = image_size(buf, file_size);
+
+		if (!len || len > file_size) {
+			res = 0;
+			goto out_close;
+		}
+		file_size = len;
 	}
+
+	/* The source is valid again. O_TRUNC can destroy the backup. */
+	if (recover_from_backup)
+		*recover_from_backup = false;
 
 	file_dest = scst_filp_open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(file_dest)) {
@@ -15867,9 +16047,12 @@ int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
 	 */
 	first = buf[0];
 	buf[0] = 0;
-	res = scst_write_backup(file_dest, buf, file_size);
+	res = scst_write_backup(file_dest, buf, file_size, finish);
 	if (!res)
-		res = scst_write_backup(file_dest, &first, sizeof(first));
+		res = scst_write_backup(file_dest, &first, sizeof(first), NULL);
+	/* A PR rotation can create the first backup on a different filesystem. */
+	if (!res && recover_from_backup)
+		res = scst_sync_file_parent(file_dest);
 	if (res)
 		PRINT_ERROR("Unable to save backup file '%s' - error %d", dest, res);
 
@@ -15892,10 +16075,12 @@ int scst_remove_file(const char *name)
 	TRACE_ENTRY();
 
 	res = scst_kern_path(name, 0, &path);
-	if (!res)
-		res = scst_unlink_and_put(&path);
-	else
+	if (!res) {
+		res = scst_unlink_path(&path, name, false, NULL);
+		path_put(&path);
+	} else {
 		TRACE_DBG("Unable to lookup file '%s' - error %d", name, res);
+	}
 
 	TRACE_EXIT_RES(res);
 	return res;

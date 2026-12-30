@@ -3039,6 +3039,9 @@ struct scst_device {
 	/* Persistent reservation scope */
 	u8 pr_scope;
 
+	/* Updated under dev_pr_mutex independently of the cluster_mode bit. */
+	bool force_pr_aptpl;
+
 	/* Data structures for managing PR data via the DLM */
 	struct scst_pr_dlm_data *pr_dlm;
 
@@ -3074,7 +3077,7 @@ struct scst_device {
 	 */
 	char *pr_file_name;
 	char *pr_file_name1;
-	/* Revalidate the primary before rotating this pair after recovery. */
+	/* The backup is the recovery image after a load or primary write failure. */
 	bool pr_loaded_from_backup;
 
 	/**************************************************************/

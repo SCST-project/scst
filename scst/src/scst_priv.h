@@ -713,11 +713,18 @@ enum scst_exec_res scst_cmp_wr_local(struct scst_cmd *cmd);
 
 int scst_pr_init(struct scst_device *dev);
 
+int scst_sync_directory(const struct path *parent);
+int scst_sync_file_parent(const struct file *file);
+int scst_link_tmpfile(const struct file *file, const char *name);
+int scst_unlink_tmpfile(const struct file *file, const char *name);
+int scst_unlink_path(const struct path *path, const char *name, bool single_link, int *sync_error);
 void scst_vfs_unlink_and_put(struct path *path);
 
 int scst_backup_file(const char *src, const char *dest);
-int scst_backup_file_checked(const char *src, const char *dest, loff_t limit,
-			     bool (*valid)(const u8 *buf, size_t len));
+int scst_backup_file_checked(const char *src, const char *dest, loff_t file_size,
+			     size_t (*image_size)(const u8 *buf, size_t len),
+			     int (*finish)(struct file *file, loff_t pos),
+			     bool *recover_from_backup);
 
 struct scst_cmd *__scst_create_prepare_internal_cmd(const u8 *cdb, unsigned int cdb_len,
 						    enum scst_cmd_queue_type queue_type,

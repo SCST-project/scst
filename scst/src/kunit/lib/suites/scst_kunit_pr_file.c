@@ -4,10 +4,15 @@
 #include <linux/uio.h>
 
 #include "../../scst_kunit.h"
+#include "../scst_pr_fixture.h"
 #include "scst.h"
 #include "../../../scst_priv.h"
 #include "../../../scst_pres.h"
+#include "../../../scst_pres_test.h"
 #include "../../../scst_lib_test.h"
+
+/* Keep the backing store larger than the 15 MiB PR read limit. */
+#define PR_FILE_LARGE_SIZE	(16 * 1024 * 1024)
 
 struct pr_file_fixture {
 	struct scst_device dev;
@@ -22,6 +27,10 @@ struct pr_file_fixture {
 	int backup_error;
 	unsigned int primary_writes;
 	unsigned int backup_writes;
+	unsigned int primary_unlinks;
+	unsigned int backup_unlinks;
+	unsigned int primary_rdwr;
+	unsigned int backup_rdwr;
 	const struct file_operations *backup_ops;
 };
 
@@ -45,9 +54,10 @@ static loff_t pr_file_size(const char *name)
 static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 {
 	struct pr_file_fixture *f = kunit_get_current_test()->priv;
+	bool tmpfile = (flags & O_TMPFILE) == O_TMPFILE;
 
-	if (name == f->dev.pr_file_name) {
-		if (flags & O_TRUNC) {
+	if (tmpfile || name == f->dev.pr_file_name) {
+		if (tmpfile || (flags & O_TRUNC)) {
 			f->primary_writes++;
 			if (f->primary_error)
 				return ERR_PTR(f->primary_error);
@@ -57,6 +67,8 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 				f->truncated_primary = NULL;
 				f->primary_exists = true;
 			}
+		} else if ((flags & O_ACCMODE) == O_RDWR) {
+			f->primary_rdwr++;
 		}
 		return get_file(f->primary);
 	}
@@ -64,26 +76,62 @@ static struct file *pr_file_open(const char *name, int flags, umode_t mode)
 		f->backup_writes++;
 		if (f->backup_error)
 			return ERR_PTR(f->backup_error);
+	} else if ((flags & O_ACCMODE) == O_RDWR) {
+		f->backup_rdwr++;
 	}
 	return get_file(f->backup);
 }
 
-/* The lookup stub must match the output argument of scst_kern_path(). */
-/* cppcheck-suppress constParameterCallback symbolName=path */
-static int pr_file_lookup(const char *name, unsigned int flags, struct path *path)
+static int pr_file_link(const struct file *file, const char *name)
 {
-	const struct pr_file_fixture *f = kunit_get_current_test()->priv;
+	struct kunit *test = kunit_get_current_test();
+	struct pr_file_fixture *f = test->priv;
 
-	if (name == f->dev.pr_file_name1 && !f->backup_writes)
-		return -ENOENT;
+	KUNIT_EXPECT_PTR_EQ(test, file, f->primary);
+	KUNIT_EXPECT_STREQ(test, name, f->dev.pr_file_name);
+	f->primary_exists = true;
 	return 0;
 }
 
-/* The real unlink callback takes a mutable path for path_put(). */
-/* cppcheck-suppress constParameterCallback symbolName=path */
-static int pr_file_unlink(struct path *path)
+static int pr_file_lookup(const char *name, unsigned int flags, struct path *path)
 {
+	const struct pr_file_fixture *f = kunit_get_current_test()->priv;
+	const struct file *file;
+
+	if (name == f->dev.pr_file_name1 && !f->backup_writes)
+		return -ENOENT;
+	if (name == f->dev.pr_file_name && !f->primary_writes && !f->primary_exists)
+		return -ENOENT;
+	file = name == f->dev.pr_file_name1 ? f->backup : f->primary;
+	*path = file->f_path;
+	path_get(path);
+	return 0;
+}
+
+static int pr_file_unlink(const struct path *path, const struct dentry *parent, const char *name)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct pr_file_fixture *f = test->priv;
+
+	KUNIT_EXPECT_PTR_EQ(test, parent, path->dentry->d_parent);
+	KUNIT_EXPECT_TRUE(test, pr_parent_write_locked(parent->d_inode));
+	if (f->primary && path_equal(path, &f->primary->f_path))
+		f->primary_unlinks++;
+	if (f->backup && path_equal(path, &f->backup->f_path))
+		f->backup_unlinks++;
 	return -EROFS;
+}
+
+/* The anonymous shmem images have no real directory to open. */
+static int pr_sync_dir(const struct path *parent)
+{
+	struct kunit *test = kunit_get_current_test();
+	const struct pr_file_fixture *f = test->priv;
+
+	KUNIT_EXPECT_PTR_EQ(test, parent->mnt, f->primary->f_path.mnt);
+	KUNIT_EXPECT_TRUE(test, parent->dentry == f->primary->f_path.dentry->d_parent ||
+			  parent->dentry == f->backup->f_path.dentry->d_parent);
+	return 0;
 }
 
 static int pr_file_init(struct kunit *test)
@@ -98,12 +146,16 @@ static int pr_file_init(struct kunit *test)
 		return -EINVAL;
 	kunit_activate_static_stub(test, scst_file_or_bdev_size, pr_file_size);
 	kunit_activate_static_stub(test, scst_filp_open, pr_file_open);
+	kunit_activate_static_stub(test, scst_link_tmpfile, pr_file_link);
+	kunit_activate_static_stub(test, scst_sync_directory, pr_sync_dir);
 	kunit_activate_static_stub(test, scst_kern_path, pr_file_lookup);
-	kunit_activate_static_stub(test, scst_unlink_and_put, pr_file_unlink);
+	kunit_activate_static_stub(test, scst_unlink_locked, pr_file_unlink);
 	if (kunit_hooks.get_static_stub_address(test, scst_file_or_bdev_size) != pr_file_size ||
 	    kunit_hooks.get_static_stub_address(test, scst_filp_open) != pr_file_open ||
+	    kunit_hooks.get_static_stub_address(test, scst_link_tmpfile) != pr_file_link ||
+	    kunit_hooks.get_static_stub_address(test, scst_sync_directory) != pr_sync_dir ||
 	    kunit_hooks.get_static_stub_address(test, scst_kern_path) != pr_file_lookup ||
-	    kunit_hooks.get_static_stub_address(test, scst_unlink_and_put) != pr_file_unlink)
+	    kunit_hooks.get_static_stub_address(test, scst_unlink_locked) != pr_file_unlink)
 		return -ENOMEM;
 
 	scst_pr_init(&f->dev);
@@ -284,6 +336,7 @@ static void pr_file_transient_read(struct kunit *test)
 	mutex_unlock(&dev->dev_pr_mutex);
 	KUNIT_ASSERT_EQ(test, f->primary_writes, 2U);
 	KUNIT_ASSERT_EQ(test, f->backup_writes, 1U);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
 
 	/* The read now succeeds. Fail the first write after O_TRUNC. */
 	f->extra_bytes = 0;
@@ -465,6 +518,154 @@ static void pr_file_fixed_capacity(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
 	KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 1ULL);
 	KUNIT_EXPECT_EQ(test, list_count_nodes(&dev->dev_registrants_list), 5U);
+
+	/* A block device keeps the old records behind the inactive header. */
+	KUNIT_ASSERT_EQ(test, scst_pr_clear_image(f->primary, S_IFBLK), 0);
+	KUNIT_EXPECT_EQ(test, i_size_read(file_inode(f->primary)), 512);
+	mutex_lock(&dev->dev_pr_mutex);
+	res = scst_pr_init_dev(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, res, 0);
+	KUNIT_EXPECT_FALSE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_FALSE(test, dev->pr_is_set);
+	KUNIT_EXPECT_FALSE(test, dev->pr_aptpl);
+	KUNIT_EXPECT_NULL(test, dev->pr_holder);
+	KUNIT_EXPECT_TRUE(test, list_empty(&dev->dev_registrants_list));
+
+	/* One new record ends exactly where the second cleared key starts. */
+	mutex_lock(&dev->dev_pr_mutex);
+	reg = scst_pr_add_registrant(dev, tid, 1, cpu_to_be64(6), false);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 512);
+
+	/* Reload the primary, then rotate it into a different-sized backup. */
+	for (i = 0; i < 2; i++) {
+		mutex_lock(&dev->dev_pr_mutex);
+		if (i) {
+			scst_pr_sync_device_file(dev);
+			f->extra_bytes = 1;
+		}
+		res = scst_pr_init_dev(dev);
+		mutex_unlock(&dev->dev_pr_mutex);
+		KUNIT_ASSERT_EQ(test, res, 0);
+		KUNIT_EXPECT_EQ(test, dev->pr_loaded_from_backup, !!i);
+		KUNIT_EXPECT_TRUE(test, dev->pr_aptpl);
+		KUNIT_EXPECT_FALSE(test, dev->pr_is_set);
+		KUNIT_EXPECT_NULL(test, dev->pr_holder);
+		KUNIT_ASSERT_TRUE(test, list_is_singular(&dev->dev_registrants_list));
+		reg = list_first_entry(&dev->dev_registrants_list, struct scst_dev_registrant,
+				       dev_registrants_list_entry);
+		KUNIT_EXPECT_EQ(test, be64_to_cpu(reg->key), 6ULL);
+	}
+	KUNIT_EXPECT_EQ(test, i_size_read(file_inode(f->backup)), 511);
+}
+
+static void pr_file_large_backup(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg = pr_file_register(test);
+	loff_t end, pos;
+	u8 marker;
+
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	/* Model a small regular primary and a fixed-capacity backup. */
+	KUNIT_ASSERT_EQ(test, vfs_truncate(&f->backup->f_path, PR_FILE_LARGE_SIZE), 0);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_set_holder(dev, reg, SCOPE_LU, TYPE_EXCLUSIVE_ACCESS);
+	scst_pr_sync_device_file(dev);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, f->backup_writes, 1U);
+
+	/* Check rotation's marker, then make the block path restore it. */
+	end = i_size_read(file_inode(f->primary));
+	pos = end;
+	KUNIT_ASSERT_EQ(test, kernel_read(f->backup, &marker, 1, &pos), 1);
+	KUNIT_ASSERT_EQ(test, marker, 0xff);
+	pos = end;
+	KUNIT_ASSERT_EQ(test, kernel_write(f->backup, "\0", 1, &pos), 1);
+	KUNIT_ASSERT_EQ(test, scst_pr_finish_image_mode(f->backup, end, S_IFBLK), 0);
+	KUNIT_EXPECT_EQ(test, f->backup->f_pos, PR_FILE_LARGE_SIZE);
+
+	f->extra_bytes = 1;
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_ASSERT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_holder);
+	KUNIT_EXPECT_EQ(test, be64_to_cpu(dev->pr_holder->key), 1ULL);
+	f->extra_bytes = 0;
+
+	/* CLEAR writes the backup in place and removes the ordinary primary. */
+	KUNIT_ASSERT_EQ(test, scst_pr_clear_image(f->backup, S_IFBLK), 0);
+	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->backup)), PR_FILE_LARGE_SIZE);
+	KUNIT_ASSERT_EQ(test, vfs_truncate(&f->primary->f_path, 0), 0);
+	KUNIT_ASSERT_EQ(test, scst_pr_init_dev(dev), 0);
+	KUNIT_EXPECT_TRUE(test, dev->pr_loaded_from_backup);
+	KUNIT_EXPECT_TRUE(test, list_empty(&dev->dev_registrants_list));
+	KUNIT_EXPECT_FALSE(test, dev->pr_aptpl);
+	KUNIT_EXPECT_FALSE(test, dev->pr_is_set);
+	KUNIT_EXPECT_NULL(test, dev->pr_holder);
+}
+
+static void pr_file_unterminated_prefix(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	struct scst_device *dev = &f->dev;
+	struct scst_dev_registrant *reg;
+	u8 tid[28] = { SCSI_TRANSPORTID_PROTOCOLID_ISCSI };
+
+	pr_file_setup_io(test);
+	put_unaligned_be16(sizeof(tid) - 4, &tid[2]);
+	tid[4] = 'a';
+	mutex_lock(&dev->dev_pr_mutex);
+	reg = scst_pr_add_registrant(dev, tid, 1, cpu_to_be64(1), false);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_NOT_NULL(test, reg);
+	mutex_lock(&dev->dev_pr_mutex);
+	dev->pr_aptpl = 1;
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 59);
+
+	/*
+	 * Append zeros without a marker. After the 59-byte image and
+	 * 35-byte FC records there is one byte left at the 15 MiB limit.
+	 * This is not the spare byte at the end of a complete sector.
+	 */
+	KUNIT_ASSERT_EQ(test, vfs_truncate(&f->primary->f_path, PR_FILE_LARGE_SIZE), 0);
+	mutex_lock(&dev->dev_pr_mutex);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 0U);
+	KUNIT_EXPECT_EQ(test, f->primary_writes, 2U);
+	/* Now the primary has a marker, so rotation can copy the record. */
+	mutex_lock(&dev->dev_pr_mutex);
+	scst_pr_sync_device_file(dev);
+	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->backup_writes, 1U);
+	KUNIT_EXPECT_EQ(test, i_size_read(file_inode(f->backup)), 59);
+}
+
+static void pr_file_foreign_image(struct kunit *test)
+{
+	struct pr_file_fixture *f = test->priv;
+	static const char data[] = "unrelated backing storage";
+	char buf[sizeof(data)];
+	loff_t pos = 0;
+
+	pr_file_setup_io(test);
+	KUNIT_ASSERT_EQ(test, kernel_write(f->primary, data, sizeof(data), &pos), sizeof(data));
+	KUNIT_EXPECT_EQ(test, scst_pr_clear_image(f->primary, S_IFBLK), -EINVAL);
+	KUNIT_EXPECT_EQ(test, scst_pr_clear_image(f->primary, S_IFREG), -EINVAL);
+	pos = 0;
+	KUNIT_ASSERT_EQ(test, kernel_read(f->primary, buf, sizeof(buf), &pos), sizeof(buf));
+	KUNIT_EXPECT_MEMEQ(test, buf, data, sizeof(data));
 }
 
 static void pr_file_empty_pair(struct kunit *test)
@@ -531,11 +732,21 @@ static void pr_file_clear_after_unlink_error(struct kunit *test)
 	scst_pr_sync_device_file(dev);
 	scst_pr_sync_device_file(dev);
 	scst_pr_remove_registrant(dev, reg);
+	/* Anonymous shmem files ordinarily have no directory entries. */
+	set_nlink(file_inode(f->primary), 1);
+	set_nlink(file_inode(f->backup), 1);
 	scst_pr_sync_device_file(dev);
+	clear_nlink(file_inode(f->primary));
+	clear_nlink(file_inode(f->backup));
 	mutex_unlock(&dev->dev_pr_mutex);
 
 	/* Both copies used to have a holder. Either may be read first. */
 	KUNIT_EXPECT_EQ(test, f->backup_writes, 1U);
+	KUNIT_EXPECT_EQ(test, f->primary_unlinks, 1U);
+	KUNIT_EXPECT_EQ(test, f->backup_unlinks, 1U);
+	/* The fallback must read the signature before writing the header. */
+	KUNIT_EXPECT_EQ(test, f->primary_rdwr, 1U);
+	KUNIT_EXPECT_EQ(test, f->backup_rdwr, 1U);
 	for (i = 0; i < 2; i++) {
 		int res;
 
@@ -572,8 +783,11 @@ static void pr_file_failed_clear_write(struct kunit *test)
 	f->primary->f_mode &= ~FMODE_CAN_WRITE;
 	mutex_lock(&dev->dev_pr_mutex);
 	scst_pr_remove_registrant(dev, reg);
+	set_nlink(file_inode(f->primary), 1);
 	scst_pr_sync_device_file(dev);
+	clear_nlink(file_inode(f->primary));
 	mutex_unlock(&dev->dev_pr_mutex);
+	KUNIT_EXPECT_EQ(test, f->primary_unlinks, 1U);
 	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->primary)), 20);
 	KUNIT_ASSERT_EQ(test, i_size_read(file_inode(f->backup)), 0);
 
@@ -668,6 +882,7 @@ static void pr_file_short_active_header(struct kunit *test)
 
 static void pr_file_unlink_error(struct kunit *test)
 {
+	pr_file_setup_io(test);
 	KUNIT_EXPECT_EQ(test, scst_remove_file("primary"), -EROFS);
 }
 
@@ -679,6 +894,9 @@ static struct kunit_case pr_file_cases[] = {
 	KUNIT_CASE(pr_file_failed_switch),
 	KUNIT_CASE(pr_file_partial_switch),
 	KUNIT_CASE(pr_file_fixed_capacity),
+	KUNIT_CASE(pr_file_large_backup),
+	KUNIT_CASE(pr_file_unterminated_prefix),
+	KUNIT_CASE(pr_file_foreign_image),
 	KUNIT_CASE(pr_file_empty_pair),
 	KUNIT_CASE(pr_file_empty_primary),
 	KUNIT_CASE(pr_file_unlink_error),
