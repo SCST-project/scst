@@ -747,13 +747,23 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 				       reg_name, NULL) >= 0) {
 			reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
+			/*
+			 * A new command can win PR_LOCK before the recipient's
+			 * reread worker. Honor a cleared queue in the slot we
+			 * just locked before appending any new UAs.
+			 */
+			if (reg->next_rem_ua_idx &&
+			    !(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
+			    reg_lvb->version == 1 && !reg_lvb->next_rem_ua_idx &&
+			    reg_lvb->registered_by_nodeid == cpu_to_be32(reg->registered_by_nodeid))
+				reg->next_rem_ua_idx = 0;
+
 			memset(reg->lvb, 0, sizeof(reg->lvb));
 			reg_lvb->key = reg->key;
 			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
 			reg_lvb->version = 1;
 			reg_lvb->is_holder = dev->pr_holder == reg;
 			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 			tid_size = scst_tid_size(reg->transport_id);
 /* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
 #if 0
