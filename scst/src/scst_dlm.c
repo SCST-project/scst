@@ -721,6 +721,23 @@ static void scst_copy_res_to_dlm(struct scst_device *dev, struct pr_lvb *lvb)
 }
 
 /*
+ * The peer can clear the UA count before it manages to notify us. Check
+ * the PW snapshot before overwriting it. A reused slot may still describe
+ * a different registration.
+ */
+static bool scst_dlm_uas_acknowledged(const struct scst_dev_registrant *reg, __be64 key)
+{
+	const struct pr_reg_lvb *lvb = (const void *)reg->lvb;
+
+	return !(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
+	       lvb->version == 1 && !lvb->next_rem_ua_idx &&
+	       lvb->registered_by_nodeid == cpu_to_be32(reg->registered_by_nodeid) &&
+	       lvb->key == key && lvb->rel_tgt_id == cpu_to_be16(reg->rel_tgt_id) &&
+	       scst_tid_size(lvb->tid) <= sizeof(lvb->tid) &&
+	       tid_equal(lvb->tid, reg->transport_id);
+}
+
+/*
  * Update PR and registrant information in the DLM LVB's. Caller must hold
  * PR_DATA_LOCK in PW mode.
  */
@@ -728,7 +745,6 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
-	struct pr_reg_lvb *reg_lvb;
 	struct scst_dev_registrant *reg;
 	struct scst_dlm_rem_ua *ua;
 	char reg_name[32];
@@ -771,20 +787,27 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 
 	list_for_each_entry(reg, &dev->dev_registrants_list,
 			    dev_registrants_list_entry) {
+		/*
+		 * REGISTER AND MOVE may already have changed reg->key. Save
+		 * the key that identified this batch before PW reloads the slot.
+		 */
+		struct pr_reg_lvb *reg_lvb = (void *)reg->lvb;
+		__be64 published_key = reg_lvb->key;
+
 		if (WARN_ON(!reg->lksb.lksb.sb_lkid))
 			continue;
 		snprintf(reg_name, sizeof(reg_name), PR_REG_LOCK, reg->dlm_idx);
 		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
 				       DLM_LKF_VALBLK | DLM_LKF_CONVERT,
 				       reg_name, NULL) >= 0) {
-			reg_lvb = (void *)reg->lksb.lksb.sb_lvbptr;
+			if (reg->next_rem_ua_idx && scst_dlm_uas_acknowledged(reg, published_key))
+				reg->next_rem_ua_idx = 0;
 			memset(reg->lvb, 0, sizeof(reg->lvb));
 			reg_lvb->key = reg->key;
 			reg_lvb->rel_tgt_id = cpu_to_be16(reg->rel_tgt_id);
 			reg_lvb->version = 1;
 			reg_lvb->is_holder = dev->pr_holder == reg;
 			reg_lvb->registered_by_nodeid = cpu_to_be32(reg->registered_by_nodeid);
-			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 			tid_size = scst_tid_size(reg->transport_id);
 /* checkpatch-suppress IF_0 ; Retain the existing debug or alternative implementation. */
 #if 0
@@ -823,9 +846,7 @@ static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
 			 */
 			reg_lvb->next_rem_ua_idx = cpu_to_be16(reg->next_rem_ua_idx);
 
-			scst_dlm_lock_wait(ls, DLM_LOCK_CR, &reg->lksb,
-					   DLM_LKF_CONVERT | DLM_LKF_VALBLK,
-					   reg_name, NULL);
+			scst_dlm_downgrade(ls, &reg->lksb, reg_name, true);
 		} else {
 			PRINT_ERROR("Failed to lock %s.%s", dev->virt_name,
 				    reg_name);
