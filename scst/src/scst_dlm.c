@@ -657,11 +657,21 @@ out:
 }
 
 /*
+ * Acknowledging a UA changes only its registration LVB. Even a peer
+ * with the same PR revision can have missed the last acknowledgment.
+ * Only a complete import of valid slots can restore write access.
+ */
+static int scst_dlm_invalid_slot(struct scst_pr_dlm_data *pr_dlm, const char *name)
+{
+	pr_dlm->invalid_reg_lvb = true;
+	PRINT_ERROR_RATELIMITED("%s.%s: invalid registration, cannot recover remote UA state",
+				pr_dlm->dev->virt_name, name);
+	return -ENOTRECOVERABLE;
+}
+
+/*
  * Update local PR and registrant information from the content of the DLM LVB's.
  * Caller must hold PR_DATA_LOCK in PW mode.
- *
- * Returns -EINVAL if and only if an invalid lock value block has been
- * encountered.
  */
 static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool *modified_lvb)
 {
@@ -703,9 +713,7 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 				    reg_name);
 			goto cancel;
 		} else if (reg_lksb[i].lksb.sb_flags & DLM_SBF_VALNOTVALID) {
-			res = -EINVAL;
-			PRINT_WARNING("%s.%s has an invalid lock value block",
-				      dev->virt_name, reg_name);
+			res = scst_dlm_invalid_slot(pr_dlm, reg_name);
 			goto cancel;
 		} else if (reg_lvb->version != SCST_PR_LVB_VERSION || !reg_lvb->reg_id) {
 			res = -EPROTONOSUPPORT;
@@ -817,8 +825,10 @@ static int scst_copy_from_dlm(struct scst_device *dev, dlm_lockspace_t *ls, bool
 
 out:
 	pr_dlm->import_pending = res < 0 || incomplete;
-	if (!pr_dlm->import_pending)
+	if (!pr_dlm->import_pending) {
+		pr_dlm->invalid_reg_lvb = false;
 		pr_dlm->pr_revision = lvb->pr_revision;
+	}
 	vfree(reg_lksb);
 	return res;
 
@@ -994,31 +1004,80 @@ static void scst_dlm_write_table(struct scst_device *dev, dlm_lockspace_t *ls)
 }
 
 /*
- * Initial publication and peer repair can rebuild invalid slots. Keep
- * the local ID and refresh the tail only for a matching registration.
+ * Validate every attached slot before writing any of them. A command
+ * also needs an exact match with the shared table before it may change
+ * local state. Publication can include new registrations or slot moves.
  */
-static void scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+static int scst_dlm_lock_slots(struct scst_device *dev, dlm_lockspace_t *ls,
+			       const struct pr_lvb *table)
 {
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
 	struct scst_dev_registrant *reg;
+	u32 count = table ? be32_to_cpu(table->nr_registrants) : 0;
+	u32 locked = 0;
+	char name[32];
+	int res = -EAGAIN;
 
-	lockdep_assert_held(&dev->pr_dlm->ls_mutex);
-	scst_pr_write_lock(dev);
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	lockdep_assert_pr_write_lock_held(dev);
 	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
 		struct pr_reg_lvb *lvb = (void *)reg->lvb;
 		__be64 id = lvb->reg_id;
-		char name[32];
+		bool same_id;
+		int ret = 0;
 
+		if (!table && reg->dlm_idx < 0)
+			continue;
+		if (table && (reg->dlm_idx < 0 || reg->dlm_idx >= count))
+			goto unwind;
+		snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
+		if (table)
+			ret = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &reg->lksb,
+						 DLM_LKF_VALBLK | DLM_LKF_CONVERT, name, NULL);
+		else
+			scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb,
+					    DLM_LKF_VALBLK | DLM_LKF_CONVERT, name);
+		/* A failed read must not reassign the local UA queue. */
+		same_id = lvb->reg_id == id;
+		lvb->reg_id = id;
+		if (ret < 0)
+			goto unwind;
+		locked++;
+		if (reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
+			res = scst_dlm_invalid_slot(pr_dlm, name);
+			goto unwind;
+		}
+		if (lvb->version != SCST_PR_LVB_VERSION || !id || !same_id)
+			goto unwind;
+		reg->next_rem_ua_idx = be16_to_cpu(lvb->next_rem_ua_idx);
+	}
+	if (table && locked != count)
+		goto unwind;
+	return 0;
+
+unwind:
+	list_for_each_entry(reg, &dev->dev_registrants_list, dev_registrants_list_entry) {
+		if (!locked)
+			break;
 		if (reg->dlm_idx < 0)
 			continue;
 		snprintf(name, sizeof(name), PR_REG_LOCK, reg->dlm_idx);
-		scst_dlm_lock_retry(ls, DLM_LOCK_PW, &reg->lksb,
-				    DLM_LKF_VALBLK | DLM_LKF_CONVERT, name);
-		if (!(reg->lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) && lvb->reg_id == id)
-			reg->next_rem_ua_idx = be16_to_cpu(lvb->next_rem_ua_idx);
-		lvb->reg_id = id;
+		scst_dlm_downgrade(ls, &reg->lksb, name, false);
+		locked--;
 	}
-	scst_dlm_write_table(dev, ls);
+	return res;
+}
+
+static int scst_copy_to_dlm(struct scst_device *dev, dlm_lockspace_t *ls)
+{
+	int res;
+
+	scst_pr_write_lock(dev);
+	res = scst_dlm_lock_slots(dev, ls, NULL);
+	if (!res)
+		scst_dlm_write_table(dev, ls);
 	scst_pr_write_unlock(dev);
+	return res;
 }
 
 /*
@@ -1433,16 +1492,67 @@ static void scst_dlm_schedule_rearm(struct scst_pr_dlm_data *pr_dlm)
 	queue_delayed_work(pr_dlm->upd_wq, &pr_dlm->rearm_work, 60 * HZ);
 }
 
+/*
+ * Every joined node retains at least CR. Under PR_LOCK no new node can
+ * join, so only a successful EX conversion proves we are alone. Keep
+ * EX on success for initialization or teardown.
+ */
+static bool scst_dlm_last_node(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t *ls)
+{
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	return scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->data_lksb,
+				  DLM_LKF_CONVERT | DLM_LKF_NOQUEUE, PR_DATA_LOCK, NULL) == 0;
+}
+
+/* PR_LOCK is held, but the new lockspace is not visible to commands yet. */
+static int scst_dlm_join_data(struct scst_device *dev, dlm_lockspace_t *ls)
+{
+	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
+	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
+	bool modified_lvb = false;
+	int res;
+
+	lockdep_assert_held(&pr_dlm->ls_mutex);
+	/* A fresh resource can leave the buffer from a failed join untouched. */
+	memset(pr_dlm->lvb, 0, sizeof(pr_dlm->lvb));
+	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
+				 DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
+	if (res < 0)
+		return res;
+
+	/* Recovery can return a survivor's bytes and still mark them invalid. */
+	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
+		PRINT_ERROR("%s.%s lock value block not valid", dev->virt_name, PR_DATA_LOCK);
+		res = -ENOTRECOVERABLE;
+	} else if (!memchr_inv(lvb, 0, sizeof(*lvb))) {
+		/* PW is compatible with a peer's CR, even for an empty LVB. */
+		if (pr_dlm->import_pending || !scst_dlm_last_node(pr_dlm, ls))
+			res = -EAGAIN;
+		else
+			res = scst_copy_to_dlm(dev, ls);
+	} else if (lvb->version == SCST_PR_LVB_VERSION) {
+		res = scst_copy_from_dlm(dev, ls, &modified_lvb);
+		if (!res && pr_dlm->import_pending)
+			res = -ENOMEM;
+	} else {
+		PRINT_ERROR("%s: Wrong PR LVB version %d", dev->virt_name, lvb->version);
+		res = -EPROTONOSUPPORT;
+	}
+
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, !res);
+	if (!res && modified_lvb)
+		scst_trigger_reread_lvb(pr_dlm, ls);
+	return res;
+}
+
 /* Initialize DLM lockspace. */
 static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 {
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls;
 	struct scst_lksb pr_lksb;
-	struct pr_lvb *lvb = (void *)pr_dlm->lvb;
 	char lsp_name[32];
 	int res;
-	bool modified_lvb = false;
 	u32 flags;
 
 	if (pr_dlm->ls || !pr_dlm->cl_dev_id || in_interrupt() ||
@@ -1511,19 +1621,6 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	if (res < 0)
 		goto release_lockspace;
 
-	/* A fresh resource can leave the buffer from a failed join untouched. */
-	memset(pr_dlm->lvb, 0, sizeof(pr_dlm->lvb));
-	res = scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
-				 DLM_LKF_VALBLK, PR_DATA_LOCK, NULL);
-	if (res < 0)
-		goto release_lockspace;
-
-	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) {
-		PRINT_ERROR("%s.%s lock value block not valid", dev->virt_name,
-			    PR_DATA_LOCK);
-		goto release_lockspace;
-	}
-
 	res = scst_dlm_request_notify(pr_dlm, ls, DLM_LOCK_NL, &pr_dlm->post_upd_lksb,
 				      scst_dlm_post_bast);
 	if (res < 0)
@@ -1534,25 +1631,9 @@ static dlm_lockspace_t *get_lockspace(struct scst_device *dev)
 	if (res < 0)
 		goto release_lockspace;
 
-	switch (lvb->version) {
-	case 0:
-		scst_copy_to_dlm(dev, ls);
-		break;
-	case SCST_PR_LVB_VERSION:
-		res = scst_copy_from_dlm(dev, ls, &modified_lvb);
-		break;
-	default:
-		PRINT_ERROR("%s: Wrong PR LVB version %d", dev->virt_name,
-			    lvb->version);
+	res = scst_dlm_join_data(dev, ls);
+	if (res < 0)
 		goto release_lockspace;
-	}
-
-	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
-
-	if (res == -EINVAL)
-		scst_trigger_lvb_update(pr_dlm, ls);
-	else if (modified_lvb)
-		scst_trigger_reread_lvb(pr_dlm, ls);
 
 	scst_dlm_unlock_temp(pr_dlm, ls, &pr_lksb, PR_LOCK);
 
@@ -1596,6 +1677,21 @@ static bool scst_dlm_pr_is_set(struct scst_device *dev)
 	return dev->pr_is_set;
 }
 
+/*
+ * DLM can reconstruct an invalid LVB from our own CR grant after the
+ * master leaves. Even an exact match cannot rule out a missed PRE on
+ * the last write. Never certify that copy by writing it back.
+ */
+static int scst_dlm_check_repair(struct scst_pr_dlm_data *pr_dlm)
+{
+	if (!scst_dlm_last_node(pr_dlm, pr_dlm->ls))
+		return -EAGAIN;
+	scst_dlm_downgrade(pr_dlm->ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+	PRINT_ERROR_RATELIMITED("%s: invalid PR state, no peer available for recovery",
+				pr_dlm->dev->virt_name);
+	return -ENOTRECOVERABLE;
+}
+
 enum scst_dlm_command {
 	SCST_DLM_PR_OUT,
 	SCST_DLM_SPC2,
@@ -1612,13 +1708,19 @@ static int scst_dlm_check_command(struct scst_device *dev, enum scst_dlm_command
 	struct scst_pr_dlm_data *pr_dlm = dev->pr_dlm;
 	const struct pr_lvb *lvb = (const void *)pr_dlm->lvb;
 	bool allowed;
+	int res;
 
 	lockdep_assert_held(&pr_dlm->ls_mutex);
 	/* A deferred release validates the original owner and generation itself. */
 	if (command == SCST_DLM_RETRY_RELEASE)
 		return 0;
-	if (pr_dlm->import_pending || (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) ||
-	    lvb->version != SCST_PR_LVB_VERSION || pr_dlm->pr_revision != lvb->pr_revision)
+	/* The data and registration locks can lose different masters. */
+	if (pr_dlm->invalid_reg_lvb)
+		return -ENOTRECOVERABLE;
+	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID)
+		return -ENODATA;
+	if (pr_dlm->import_pending || lvb->version != SCST_PR_LVB_VERSION ||
+	    pr_dlm->pr_revision != lvb->pr_revision)
 		return -EAGAIN;
 
 	/* Only the early CRH check may allow RESERVE with registered keys. */
@@ -1631,7 +1733,12 @@ static int scst_dlm_check_command(struct scst_device *dev, enum scst_dlm_command
 	allowed = !dev->reserved_by && !pr_dlm->reserved_by_nodeid &&
 		  pr_dlm->res_generation == be32_to_cpu(lvb->res_generation);
 	spin_unlock_bh(&dev->dev_lock);
-	return allowed ? 0 : -EAGAIN;
+	if (!allowed)
+		return -EAGAIN;
+	scst_pr_write_lock(dev);
+	res = scst_dlm_lock_slots(dev, pr_dlm->ls, lvb);
+	scst_pr_write_unlock(dev);
+	return res;
 }
 
 /*
@@ -1667,8 +1774,12 @@ static void scst_dlm_lock_command(struct scst_device *dev, struct scst_lksb *pr_
 		res = scst_dlm_check_command(dev, command);
 		if (res < 0)
 			scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, false);
+		if (res == -ENODATA)
+			res = scst_dlm_check_repair(pr_dlm);
 		if (res == -EAGAIN)
 			scst_dlm_schedule_ua_retry(pr_dlm);
+		/* The command owns the handle. DLM updates only the temporary lock. */
+		pr_lksb->lksb.sb_status = res;
 	}
 	if (res < 0) {
 		if (notify)
@@ -1693,12 +1804,13 @@ static void scst_dlm_pr_write_unlock(struct scst_device *dev,
 	struct scst_pr_dlm_data *const pr_dlm = dev->pr_dlm;
 	dlm_lockspace_t *ls = pr_dlm->ls;
 
+	if (pr_lksb->pr_dlm)
+		scst_dlm_write_table(dev, ls);
 	scst_pr_write_unlock(dev);
 
 	if (!pr_lksb->pr_dlm)
 		return;
 
-	scst_copy_to_dlm(dev, ls);
 	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
 	scst_pr_toggle_update(pr_dlm, ls, PR_POST_UPDATE_LOCK);
 	mutex_unlock(&pr_dlm->ls_mutex);
@@ -1996,31 +2108,25 @@ static void scst_copy_to_dlm_work(struct work_struct *work)
 		goto unlock_pr;
 	}
 
-	/*
-	 * Note: whether or not the PR_DATA_LOCK LVB is valid does not matter
-	 * here since we are going to overwrite it anyway.
-	 */
-	if (pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID)
-		PRINT_INFO("%s.%s LVB not valid\n", dev->virt_name,
-			   PR_DATA_LOCK);
-
-	scst_copy_to_dlm(dev, ls);
-	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, true);
+	/* A delayed repair request must never overwrite a valid data LVB. */
+	if ((pr_dlm->data_lksb.lksb.sb_flags & DLM_SBF_VALNOTVALID) &&
+	    !pr_dlm->import_pending && !pr_dlm->invalid_reg_lvb)
+		res = scst_copy_to_dlm(dev, ls);
+	else
+		res = -EAGAIN;
+	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, !res);
 
 unlock_pr:
 	scst_dlm_convert_notify(ls, DLM_LOCK_NL, &pr_dlm->post_join_lksb, scst_dlm_post_bast);
 	pr_dlm->post_join_armed = false;
 
-	PRINT_INFO("Finished copying PR state to the DLM");
-
-	scst_dlm_update_nodeids(pr_dlm);
-
-	scst_trigger_reread_lvb(pr_dlm, ls);
+	if (!res) {
+		scst_dlm_update_nodeids(pr_dlm);
+		scst_trigger_reread_lvb(pr_dlm, ls);
+	}
 
 unlock_ls:
 	mutex_unlock(&pr_dlm->ls_mutex);
-
-	PRINT_INFO("Finished notifying other nodes about the new PR state");
 }
 
 /*
@@ -2077,7 +2183,7 @@ unlock_pr:
 	/* POST completed even if a transient local failure prevented import. */
 	if (res == -EINVAL) {
 		queue_work(pr_dlm->upd_wq, &pr_dlm->lvb_upd_work);
-	} else if (res < 0 && res != -EPROTONOSUPPORT) {
+	} else if (res < 0 && res != -EPROTONOSUPPORT && res != -ENOTRECOVERABLE) {
 		scst_dlm_schedule_ua_retry(pr_dlm);
 	} else if (modified_lvb) {
 		pr_dlm->reread_pending = true;
@@ -2107,10 +2213,14 @@ static int scst_dlm_retry_batch(struct scst_pr_dlm_data *pr_dlm, dlm_lockspace_t
 		res = scst_copy_from_dlm(pr_dlm->dev, ls, &modified);
 
 	scst_dlm_downgrade(ls, &pr_dlm->data_lksb, PR_DATA_LOCK, modified);
-	if (res == -EINVAL)
+	if (res == -EINVAL) {
+		res = scst_dlm_check_repair(pr_dlm);
+		if (res == -ENOTRECOVERABLE)
+			return res;
 		scst_trigger_lvb_update(pr_dlm, ls);
-	else if (modified)
+	} else if (modified) {
 		scst_trigger_reread_lvb(pr_dlm, ls);
+	}
 	return res;
 }
 
@@ -2189,7 +2299,8 @@ static void scst_dlm_run_update(struct scst_pr_dlm_data *pr_dlm, enum scst_dlm_u
 	scst_dlm_unlock_temp(pr_dlm, ls, &lksb, PR_LOCK);
 	if (action == SCST_DLM_REREAD && res < 0)
 		scst_dlm_schedule_reread(pr_dlm, HZ);
-	else if (action == SCST_DLM_RETRY_UA && res < 0 && res != -EPROTONOSUPPORT)
+	else if (action == SCST_DLM_RETRY_UA && res < 0 && res != -EPROTONOSUPPORT &&
+		 res != -ENOTRECOVERABLE)
 		scst_dlm_schedule_ua_retry(pr_dlm);
 }
 
@@ -2317,17 +2428,9 @@ static bool scst_dlm_prepare_detach(struct scst_pr_dlm_data *pr_dlm)
 		if (scst_dlm_lock_wait(ls, DLM_LOCK_PW, &pr_dlm->data_lksb,
 				       DLM_LKF_CONVERT | DLM_LKF_VALBLK, PR_DATA_LOCK, NULL) < 0)
 			return false;
-		if (!scst_dlm_finish_release(pr_dlm)) {
-			/*
-			 * A peer may have just restored the old reservation. Retry
-			 * with a fresh LVB unless we are the last node. Every joined
-			 * peer holds at least CR and PR_LOCK excludes new arrivals.
-			 * No one can repair or enforce the LVB if EX succeeds.
-			 */
-			return scst_dlm_lock_wait(ls, DLM_LOCK_EX, &pr_dlm->data_lksb,
-						  DLM_LKF_CONVERT | DLM_LKF_NOQUEUE,
-						  PR_DATA_LOCK, NULL) == 0;
-		}
+		/* A peer may have just restored the old reservation. Recheck it. */
+		if (!scst_dlm_finish_release(pr_dlm))
+			return scst_dlm_last_node(pr_dlm, ls);
 	}
 
 	if (pr_dlm->reread_pending)

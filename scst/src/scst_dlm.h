@@ -116,6 +116,8 @@ struct scst_pr_dlm_data {
 	bool reread_pending;
 	/* Last complete PR snapshot, protected by ls_mutex. */
 	bool import_pending;
+	/* Only a complete import can rule out an invalid registration LVB. */
+	bool invalid_reg_lvb;
 	__be64 pr_revision;
 
 	/*
