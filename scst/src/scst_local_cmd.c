@@ -25,6 +25,7 @@
 #include "scst_local_cmd.h"
 #include "scst_priv.h"
 #include "scst_pres.h"
+#include "scst_dlm.h"
 
 enum scst_exec_res scst_report_luns_local(struct scst_cmd *cmd)
 {
@@ -662,6 +663,10 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 	 *    it, also there's no point to do any extra protection actions.
 	 */
 
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (!list_empty(&dev->dev_registrants_list)) {
 		if (scst_pr_crh_case(cmd))
 			goto out_completed;
@@ -671,6 +676,11 @@ enum scst_exec_res scst_reserve_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (scst_is_not_reservation_holder(dev, cmd->sess)) {
 		scst_res_unlock(dev, &pr_lksb);
 		scst_set_cmd_error_status(cmd, SAM_STAT_RESERVATION_CONFLICT);
@@ -715,6 +725,10 @@ enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 	 * other protection is needed here.
 	 */
 
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 	if (!list_empty(&dev->dev_registrants_list)) {
 		if (scst_pr_crh_case(cmd))
 			goto out_completed;
@@ -724,6 +738,11 @@ enum scst_exec_res scst_release_local(struct scst_cmd *cmd)
 	}
 
 	scst_res_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_res_unlock(dev, &pr_lksb);
+		scst_set_busy(cmd);
+		goto out_done;
+	}
 
 	/*
 	 * The device could be RELEASED behind us, if RESERVING session
@@ -816,6 +835,10 @@ enum scst_exec_res scst_persistent_reserve_in_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	scst_pr_read_lock(dev);
+	if (unlikely(scst_dlm_import_pending(dev))) {
+		scst_set_busy(cmd);
+		goto out_unlock;
+	}
 
 	/* We can be aborted by another PR command while waiting for the lock */
 	if (unlikely(test_bit(SCST_CMD_ABORTED, &cmd->cmd_flags))) {
@@ -917,6 +940,10 @@ enum scst_exec_res scst_persistent_reserve_out_local(struct scst_cmd *cmd)
 		goto out_done;
 
 	dev->cl_ops->pr_write_lock(dev, &pr_lksb);
+	if (dev->pr_dlm && !pr_lksb.pr_dlm) {
+		scst_set_busy(cmd);
+		goto out_unlock;
+	}
 
 	/*
 	 * Check if tgt_dev already registered. Also by this check we make

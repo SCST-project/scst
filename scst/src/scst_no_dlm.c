@@ -50,16 +50,6 @@ static void scst_no_dlm_pr_cleanup(struct scst_device *dev)
  * interface.
  */
 /* cppcheck-suppress constParameterCallback symbolName=dev */
-static bool scst_no_dlm_pr_is_set(struct scst_device *dev)
-{
-	return dev->pr_is_set;
-}
-
-/*
- * The registered callback retains the mutable parameter type required by its
- * interface.
- */
-/* cppcheck-suppress constParameterCallback symbolName=dev */
 /* cppcheck-suppress-begin constParameterCallback symbolName=reg */
 static void scst_no_dlm_pr_init_reg(struct scst_device *dev,
 				    struct scst_dev_registrant *reg)
@@ -86,7 +76,7 @@ static void scst_no_dlm_pr_write_lock(struct scst_device *dev,
 }
 
 static void scst_no_dlm_pr_write_unlock(struct scst_device *dev,
-					struct scst_lksb *pr_lksb)
+					const struct scst_lksb *pr_lksb)
 {
 	scst_pr_write_unlock(dev);
 }
@@ -110,7 +100,7 @@ static void scst_no_dlm_res_lock(struct scst_device *dev,
 }
 
 static void scst_no_dlm_res_unlock(struct scst_device *dev,
-				   struct scst_lksb *pr_lksb)
+				   const struct scst_lksb *pr_lksb)
 	__releases(&dev->dev_lock)
 {
 	spin_unlock_bh(&dev->dev_lock);
@@ -166,7 +156,6 @@ static void scst_no_dlm_pr_reg_queue_rem_ua(struct scst_device *dev,
 const struct scst_cl_ops scst_no_dlm_cl_ops = {
 	.pr_init		= scst_no_dlm_pr_init,
 	.pr_cleanup		= scst_no_dlm_pr_cleanup,
-	.pr_is_set		= scst_no_dlm_pr_is_set,
 	.pr_init_reg		= scst_no_dlm_pr_init_reg,
 	.pr_rm_reg		= scst_no_dlm_pr_rm_reg,
 	.pr_write_lock		= scst_no_dlm_pr_write_lock,

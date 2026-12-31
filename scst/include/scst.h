@@ -2059,7 +2059,9 @@ struct scst_pr_dlm_data;
 struct scst_lksb {
 	struct dlm_lksb  lksb;
 	struct completion completion;
+	struct completion drained;
 	struct scst_pr_dlm_data *pr_dlm;
+	struct hlist_node pending;
 };
 
 /*
@@ -2718,7 +2720,6 @@ struct scst_dev_registrant {
  * struct scst_cl_ops - Encapsulation of behavior that depends on cluster mode
  * @pr_init:         Initialize resources needed by one of the functions below.
  * @pr_cleanup:      Free resources allocated by one of the functions below.
- * @pr_is_set:       Whether or not one of the registrants holds a reservation.
  * @pr_init_reg:     Cluster-specific registrant initialization.
  * @pr_rm_reg:       Cluster-specific registrant cleanup.
  * @pr_write_lock:   Lock the PR data structures for write access.
@@ -2737,7 +2738,6 @@ struct scst_dev_registrant {
 struct scst_cl_ops {
 	int  (*pr_init)(struct scst_device *dev, const char *cl_dev_id);
 	void (*pr_cleanup)(struct scst_device *dev);
-	bool (*pr_is_set)(struct scst_device *dev);
 	void (*pr_init_reg)(struct scst_device *dev,
 			    struct scst_dev_registrant *reg);
 	void (*pr_rm_reg)(struct scst_device *dev,
@@ -2745,11 +2745,11 @@ struct scst_cl_ops {
 	void (*pr_write_lock)(struct scst_device *dev,
 			      struct scst_lksb *pr_lksb);
 	void (*pr_write_unlock)(struct scst_device *dev,
-				struct scst_lksb *pr_lksb);
+				const struct scst_lksb *pr_lksb);
 
 	bool (*reserved)(struct scst_device *dev);
 	void (*res_lock)(struct scst_device *dev, struct scst_lksb *pr_lksb);
-	void (*res_unlock)(struct scst_device *dev, struct scst_lksb *pr_lksb);
+	void (*res_unlock)(struct scst_device *dev, const struct scst_lksb *pr_lksb);
 	bool (*is_rsv_holder)(struct scst_device *dev,
 			      struct scst_session *sess);
 	bool (*is_not_rsv_holder)(struct scst_device *dev,

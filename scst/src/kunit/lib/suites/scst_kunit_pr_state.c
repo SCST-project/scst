@@ -7,6 +7,7 @@
 #include "scst.h"
 #endif
 #include "../../../scst_priv.h"
+#include "../../../scst_dlm.h"
 #include "../../../scst_pres.h"
 #include "../../../scst_pres_test.h"
 
@@ -231,6 +232,42 @@ static void pr_state_all_registrants(struct kunit *test)
 	"version 1\ngeneration 9\nreservation 03 00\n" \
 	"registrant 100 0000000000000002 1 8 0500000461626300\n"
 
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+static void pr_state_oversized_tid(struct kunit *test)
+{
+	u8 tid[232] = { 0x40 | SCSI_TRANSPORTID_PROTOCOLID_ISCSI };
+	struct scst_device *dev = test->priv;
+	struct scst_dev_registrant *holder;
+	char buf[sizeof(pr_state_original)];
+	char *state;
+
+	/* The second record fits in a local snapshot but not in a DLM slot. */
+	state = kunit_kmalloc(test, PAGE_SIZE, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, state);
+	put_unaligned_be16(sizeof(tid) - 4, tid + 2);
+	memset(tid + 4, 'a', sizeof(tid) - 4 - sizeof(",i,0x1"));
+	memcpy(tid + sizeof(tid) - sizeof(",i,0x1"), ",i,0x1", sizeof(",i,0x1"));
+	KUNIT_ASSERT_EQ(test, pr_state_store(dev, PR_STATE_FIRST), 0);
+	KUNIT_ASSERT_NOT_NULL(test, pr_state_register(dev, tid, 3));
+	KUNIT_ASSERT_GT(test, pr_state_show(dev, state, PAGE_SIZE), 0);
+	KUNIT_ASSERT_EQ(test, pr_state_store(dev, state), 0);
+
+	KUNIT_ASSERT_EQ(test, pr_state_store(dev, pr_state_original), 0);
+	holder = dev->pr_holder;
+	KUNIT_ASSERT_NOT_NULL(test, holder);
+	dev->pr_dlm = kzalloc_obj(*dev->pr_dlm);
+	KUNIT_ASSERT_NOT_NULL(test, dev->pr_dlm);
+	dev->pr_dlm->dev = dev;
+	dev->cl_ops = &scst_dlm_cl_ops;
+	dev->cl_ops->pr_init_reg(dev, holder);
+
+	KUNIT_EXPECT_EQ(test, pr_state_store(dev, state), -E2BIG);
+	KUNIT_ASSERT_PTR_EQ(test, dev->pr_holder, holder);
+	KUNIT_ASSERT_EQ(test, pr_state_show(dev, buf, sizeof(buf)), sizeof(buf) - 1);
+	KUNIT_EXPECT_STREQ(test, buf, pr_state_original);
+}
+#endif
+
 static void pr_state_reject_invalid(struct kunit *test)
 {
 	static const char * const invalid[] = {
@@ -316,6 +353,9 @@ static struct kunit_case pr_state_cases[] = {
 	KUNIT_CASE(pr_state_local_port),
 	KUNIT_CASE(pr_state_inactive_holder),
 	KUNIT_CASE(pr_state_all_registrants),
+#if (defined(CONFIG_DLM) || defined(CONFIG_DLM_MODULE)) && !defined(CONFIG_SCST_NO_DLM)
+	KUNIT_CASE(pr_state_oversized_tid),
+#endif
 	KUNIT_CASE(pr_state_reject_invalid),
 	KUNIT_CASE(pr_state_no_memory),
 	{}

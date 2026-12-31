@@ -20,6 +20,7 @@
 #define __SCST_PRES_DLM_H
 
 #include <linux/dlm.h>
+#include <linux/llist.h>
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 
@@ -42,7 +43,6 @@
  *
  * Lock order when using the DLM (from outer to inner):
  * - scst_mutex;
- * - ls_cr_mutex;
  * - PR_LOCK;
  * - ls_mutex;
  * - PR_PRE_UPDATE_LOCK, PR_POST_UPDATE_LOCK, PR_PRE_JOIN_LOCK,
@@ -61,20 +61,23 @@ struct scst_pr_dlm_data {
 	/* Lockspace name suffix. */
 	const char *cl_dev_id;
 
-	/* Mutex that protects initialization of the lockspace pointer. */
-	struct mutex ls_cr_mutex;
-
 	/* Mutex that protects the lock status blocks. */
 	struct mutex ls_mutex;
+
+	/* Serializes new lock IDs with cancellation and probes, never AST waits. */
+	struct mutex request_mutex;
+	struct hlist_head pending;
+
+	/* Only the holder of PR_LOCK and ls_mutex owns the command waiter. */
+	struct scst_dlm_waiter *command;
+	/* A timed-out command cannot take ls_mutex to leave its waiter here. */
+	struct llist_head retired;
 
 	/*
 	 * Pointer to the DLM lockspace that contains the persistent
 	 * reservation and SPC-2 reservation data for device @dev.
 	 */
 	dlm_lockspace_t *ls;
-
-	/* Time of the latest lockspace creation attempt. */
-	unsigned long latest_lscr_attempt;
 
 	/* Corosync node ID of the local node. */
 	u32 local_nodeid;
@@ -96,8 +99,9 @@ struct scst_pr_dlm_data {
 	struct work_struct pre_upd_work;
 	struct work_struct copy_from_dlm_work;
 	struct work_struct copy_to_dlm_work;
-	struct work_struct lvb_upd_work;
+	struct delayed_work lvb_upd_work;
 	struct work_struct reread_lvb_work;
+	struct delayed_work release_work;
 
 	/*
 	 * DLM lock IDs of the locks used for persistent reservation data and
@@ -111,10 +115,28 @@ struct scst_pr_dlm_data {
 
 	/* PR_DATA_LOCK LVB. */
 	u8  lvb[PR_DLM_LVB_LEN];
+	/* The initial data request vanished before its cancellation AST. */
+	bool data_ast_pending;
 
 	/* SPC-2 reservation state information. */
 	u32 reserved_by_nodeid;
+	/* Snapshot across res_lock and res_unlock, under dev_lock. */
+	bool had_local_reservation;
+	/* A registration LVB acknowledged UAs since the last peer reread. Protected by ls_mutex. */
+	bool ua_ack_pending;
+	/*
+	 * A failed peer update invalidates both PR and SPC-2 command checks.
+	 * Linux 3.18 requires a native word for smp_load_acquire() and smp_store_release().
+	 */
+	unsigned int import_pending;
 };
+
+/* Cluster activation and teardown suspend command execution. */
+static inline bool scst_dlm_import_pending(const struct scst_device *dev)
+{
+	/* Pair with scst_dlm_import_complete() before testing the reservation flags. */
+	return dev->pr_dlm && smp_load_acquire(&dev->pr_dlm->import_pending);
+}
 
 /**
  * struct pr_lvb - PR_DATA_LOCK LVB data format
@@ -162,6 +184,11 @@ struct pr_reg_lvb {
 	__be16	next_rem_ua_idx;
 	u8	pad[2];
 };
+
+static inline bool scst_dlm_tid_fits(u32 size)
+{
+	return size <= sizeof_field(struct pr_reg_lvb, tid);
+}
 
 /**
  * struct dlm_ua_lvb - PR_REG_UA_LOCK LVB data format

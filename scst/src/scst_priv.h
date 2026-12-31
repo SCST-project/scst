@@ -507,7 +507,7 @@ static inline void scst_res_lock(struct scst_device *dev,
 }
 
 static inline void scst_res_unlock(struct scst_device *dev,
-				   struct scst_lksb *pr_lksb)
+				   const struct scst_lksb *pr_lksb)
 	__releases(&dev->dev_lock)
 {
 	dev->cl_ops->res_unlock(dev, pr_lksb);
